@@ -74,7 +74,11 @@ function fwdHeaders(req) {
 }
 function proxyHttp(req, res) {
   const up = http.request({ socketPath: P.serviceSock, path: req.url, method: req.method, headers: fwdHeaders(req) }, r => {
-    res.writeHead(r.statusCode, r.headers); r.pipe(res);
+    // Connection framing belongs to this hop. Forwarding DocService keep-alive
+    // made the native client wait for its idle timeout for each script batch.
+    const headers = { ...r.headers };
+    for (const key of Object.keys(headers)) if (HOP.has(key.toLowerCase())) delete headers[key];
+    res.writeHead(r.statusCode, headers); r.pipe(res);
   });
   up.on('error', e => { log({ event: 'proxy-error', url: req.url, error: String(e) }); if (!res.headersSent) { res.writeHead(502); res.end('upstream unavailable'); } });
   req.pipe(up);
