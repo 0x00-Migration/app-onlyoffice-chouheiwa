@@ -18,6 +18,8 @@ bun run build
 font/theme generators. Generated vendor resources are excluded from Git and
 assembled in CI. The resulting `.acde/` package includes their licenses and
 provenance. It is approximately 1.4 GB and contains native Linux amd64 binaries.
+The Actions artifact contains `onlyoffice-linux-amd64.tar.gz`; extract it with
+`tar -xzf` to retain the executable permissions of DocService and x2t.
 
 The acdev 2.0.4 native builder supports static projects only. `scripts/build.mjs`
 uses that builder for the frontend, copies `backend.files` with executable modes,
