@@ -63,12 +63,25 @@ function generate() {
   co.ipfilter = { rules: [{ address: '*', allowed: true }], useforrequest: false, errorcode: 403 };
 
   const fc = base.FileConverter.converter;
-  fc.x2tPath = path.join(P.converterBin, 'x2t');
+  // Official font tables contain absolute build-machine paths. Generate the
+  // converter table in private app data, using only fonts shipped in this package.
+  require('node:child_process').execFileSync(path.join(P.VENDOR, 'server/tools/allfontsgen'), [
+    '--input=' + path.join(P.VENDOR, 'core-fonts'),
+    '--allfonts=' + path.join(P.config, 'AllFonts.js'),
+    '--selection=' + path.join(P.config, 'font_selection.bin'),
+    '--use-system=false', '--use-system-user-fonts=false',
+  ], { env: { ...process.env, LD_LIBRARY_PATH: P.converterBin } });
+  fc.x2tPath = process.execPath;
+  fc.args = 'fonts-convert.js';
   fc.docbuilderPath = path.join(P.converterBin, 'docbuilder');
-  fc.fontDir = path.join(P.VENDOR, 'core-fonts');
+  fc.fontDir = P.config;
   fc.presentationThemesDir = path.join(P.VENDOR, 'sdkjs', 'slide', 'themes');
   fc.maxprocesscount = 1;
-  fc.spawnOptions = { env: Object.assign({}, process.env, { LD_LIBRARY_PATH: P.converterBin }) };
+  fc.spawnOptions = { cwd: __dirname, env: Object.assign({}, process.env, {
+    LD_LIBRARY_PATH: P.converterBin,
+    OO_ALLFONTS: path.join(P.config, 'AllFonts.js'),
+    OO_X2T: path.join(P.converterBin, 'x2t'),
+  }) };
 
   base.license.license_file = path.join(P.DATA, 'no-license');
 
