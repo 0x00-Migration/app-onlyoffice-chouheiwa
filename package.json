@@ -1,14 +1,11 @@
 {
-  "name": "my-app",
+  "name": "onlyoffice",
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "acdev dev",
-    "build": "acdev build",
-    "check": "acdev check"
-  },
-  "devDependencies": {
-    "@acde/api": "https://pkgs.dopame.ai/acdev/0.1.3/acde-api-0.1.3.tar.gz"
+    "dev": "bun run build && acdev runtime app .acde",
+    "build": "node scripts/build.mjs",
+    "check": "acdev check && node --test tests/*.test.cjs"
   },
   "packageManager": "bun@1.4.5"
 }

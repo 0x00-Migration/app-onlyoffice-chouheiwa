@@ -1,0 +1,7 @@
+{
+  "name": "onlyoffice-backend",
+  "version": "1.0.0",
+  "private": true,
+  "type": "commonjs",
+  "description": "Single-process ONLYOFFICE backend adapter (runs inside the official DocService embedded Node)."
+}

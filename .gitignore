@@ -1,2 +1,7 @@
 node_modules/
 .acde/
+.acdev/
+.acde-sdk/
+vendor/.cache/
+vendor/onlyoffice/
+*.sock
