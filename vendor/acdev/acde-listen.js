@@ -1,62 +1,40 @@
-// @bun
-// vendor/acdev-2.0.4/session/channel.ts
-var net = process.getBuiltinModule("node:net");
-var { Duplex } = process.getBuiltinModule("node:stream");
-var CHANNEL_MARK = "acde-listen-channel/1";
-var OPEN = 1;
-var DATA = 2;
-var FIN = 3;
-var RST = 4;
-var WINDOW = 5;
-var SHUTDOWN = 6;
-var HEADER = 9;
-var MAX_PAYLOAD = 64 * 1024;
-var CREDIT = 256 * 1024;
-var GRANT_AT = 32 * 1024;
+// src/session/channel.ts
+var net = process.getBuiltinModule("node:net"), { Duplex } = process.getBuiltinModule("node:stream"), CHANNEL_MARK = "acde-listen-channel/1";
 var EMPTY = Buffer.alloc(0);
 function encode(type, stream, payload = EMPTY) {
-  if (payload.length > MAX_PAYLOAD)
-    throw new RangeError(`acdev: channel payload of ${payload.length} bytes`);
-  const frame = Buffer.allocUnsafe(HEADER + payload.length);
-  frame[0] = type;
-  frame.writeUInt32BE(stream, 1);
-  frame.writeUInt32BE(payload.length, 5);
-  frame.set(payload, HEADER);
-  return frame;
+  if (payload.length > 65536)
+    throw RangeError(`acdev: channel payload of ${payload.length} bytes`);
+  let frame = Buffer.allocUnsafe(9 + payload.length);
+  return frame[0] = type, frame.writeUInt32BE(stream, 1), frame.writeUInt32BE(payload.length, 5), frame.set(payload, 9), frame;
 }
 function u32(value) {
-  const bytes = Buffer.allocUnsafe(4);
-  bytes.writeUInt32BE(value);
-  return bytes;
+  let bytes = Buffer.allocUnsafe(4);
+  return bytes.writeUInt32BE(value), bytes;
 }
 
 class Decoder {
   #pending = EMPTY;
   push(chunk) {
-    const bytes = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : chunk;
-    const frames = [];
-    let at = 0;
-    while (bytes.length - at >= HEADER) {
-      const size = bytes.readUInt32BE(at + 5);
-      if (size > MAX_PAYLOAD)
-        throw new Error(`acdev: channel frame of ${size} bytes (at most ${MAX_PAYLOAD})`);
-      if (bytes.length - at - HEADER < size)
+    let bytes = this.#pending.length ? Buffer.concat([this.#pending, chunk]) : chunk, frames = [], at = 0;
+    while (bytes.length - at >= 9) {
+      let size = bytes.readUInt32BE(at + 5);
+      if (size > 65536)
+        throw Error(`acdev: channel frame of ${size} bytes (at most 65536)`);
+      if (bytes.length - at - 9 < size)
         break;
-      const payload = Buffer.from(bytes.subarray(at + HEADER, at + HEADER + size));
-      frames.push({ type: bytes[at], stream: bytes.readUInt32BE(at + 1), payload });
-      at += HEADER + size;
+      let payload = Buffer.from(bytes.subarray(at + 9, at + 9 + size));
+      frames.push({ type: bytes[at], stream: bytes.readUInt32BE(at + 1), payload }), at += 9 + size;
     }
-    this.#pending = at < bytes.length ? Buffer.from(bytes.subarray(at)) : EMPTY;
-    return frames;
+    return this.#pending = at < bytes.length ? Buffer.from(bytes.subarray(at)) : EMPTY, frames;
   }
 }
 
 class Mux {
   #options;
   #decoder = new Decoder;
-  #streams = new Map;
-  #draining = new Set;
-  #closing = false;
+  #streams = /* @__PURE__ */ new Map;
+  #draining = /* @__PURE__ */ new Set;
+  #closing = !1;
   constructor(options) {
     this.#options = options;
   }
@@ -64,102 +42,95 @@ class Mux {
     return this.#streams.size;
   }
   receive(chunk) {
-    for (const frame of this.#decoder.push(chunk))
+    for (let frame of this.#decoder.push(chunk))
       this.#dispatch(frame);
   }
   send(type, stream, payload) {
     this.#options.write(encode(type, stream, payload));
   }
   close(reason) {
-    for (const stream of [...this.#streams.values()])
+    for (let stream of [...this.#streams.values()])
       stream.reset(reason);
     this.#draining.clear();
   }
   forget(id, draining) {
-    this.#streams.delete(id);
-    if (draining)
+    if (this.#streams.delete(id), draining)
       this.#draining.add(id);
     this.#options.changed?.();
   }
   #dispatch({ type, stream: id, payload }) {
-    const stream = this.#streams.get(id);
+    let stream = this.#streams.get(id);
     switch (type) {
-      case OPEN:
+      case 1:
         if (stream || this.#draining.has(id) || id === 0)
           return;
         if (this.#closing)
-          this.send(RST, id, Buffer.from("the backend is shutting down"));
+          this.send(4, id, Buffer.from("the backend is shutting down"));
         else
           this.#open(id, payload);
         return;
-      case DATA:
+      case 2:
         if (stream)
           stream.received(payload);
         else
           this.#refuse(id, "no such stream");
         return;
-      case FIN:
+      case 3:
         if (stream)
           stream.ended();
         else if (!this.#draining.delete(id))
           this.#refuse(id, "no such stream");
         return;
-      case RST:
+      case 4:
         if (stream)
           stream.reset(payload.toString("utf8") || "reset by the runtime");
         else
           this.#draining.delete(id);
         return;
-      case WINDOW:
+      case 5:
         if (stream && payload.length === 4)
           stream.grant(payload.readUInt32BE(0));
         return;
-      case SHUTDOWN:
+      case 6:
         if (id !== 0 || this.#closing)
           return;
-        this.#closing = true;
-        this.#options.shutdown?.();
+        this.#closing = !0, this.#options.shutdown?.();
         return;
     }
   }
   #refuse(id, reason) {
-    this.#draining.delete(id);
-    this.send(RST, id, Buffer.from(reason));
+    this.#draining.delete(id), this.send(4, id, Buffer.from(reason));
   }
   #open(id, payload) {
     if (payload.length !== 2)
-      return this.send(RST, id, Buffer.from("bad OPEN payload"));
-    const port = payload.readUInt16BE(0);
-    const accept = this.#options.lookup(port);
+      return this.send(4, id, Buffer.from("bad OPEN payload"));
+    let port = payload.readUInt16BE(0), accept = this.#options.lookup(port);
     if (!accept)
-      return this.send(RST, id, Buffer.from(`no server listens on port ${port}`));
-    const socket = new ChannelSocket(this, id);
-    this.#streams.set(id, socket);
-    this.#options.changed?.();
-    accept(socket);
+      return this.send(4, id, Buffer.from(`no server listens on port ${port}`));
+    let socket = new ChannelSocket(this, id);
+    this.#streams.set(id, socket), this.#options.changed?.(), accept(socket);
   }
 }
 
 class ChannelSocket extends Duplex {
-  remoteAddress = undefined;
-  remotePort = undefined;
-  connecting = false;
+  remoteAddress = void 0;
+  remotePort = void 0;
+  connecting = !1;
   #mux;
   #id;
-  #credit = CREDIT;
-  #allowed = CREDIT;
+  #credit = 262144;
+  #allowed = 262144;
   #owed = 0;
   #pending = [];
   #finish = null;
-  #sentFin = false;
-  #gotFin = false;
-  #reset = false;
+  #sentFin = !1;
+  #gotFin = !1;
+  #reset = !1;
   #idle = 0;
   #timer;
   constructor(mux, id) {
-    super({ allowHalfOpen: true });
-    this.#mux = mux;
-    this.#id = id;
+    super({ allowHalfOpen: !0 });
+    this.#mux = mux, this.#id = id;
   }
   get stream() {
     return this.#id;
@@ -169,33 +140,25 @@ class ChannelSocket extends Duplex {
       return this.#abort("DATA after FIN");
     if (data.length > this.#allowed)
       return this.#abort("DATA beyond the granted window");
-    this.#allowed -= data.length;
-    this.#owed += data.length;
-    this.#touch();
-    this.push(data);
+    this.#allowed -= data.length, this.#owed += data.length, this.#touch(), this.push(data);
   }
   ended() {
     if (this.#gotFin)
       return;
-    this.#gotFin = true;
-    this.push(null);
+    this.#gotFin = !0, this.push(null);
   }
   grant(bytes) {
-    this.#credit += bytes;
-    this.#flush();
+    this.#credit += bytes, this.#flush();
   }
   reset(reason) {
     if (this.destroyed)
       return;
-    this.#reset = true;
-    this.destroy(Object.assign(new Error(reason), { code: "ECONNRESET" }));
+    this.#reset = !0, this.destroy(Object.assign(Error(reason), { code: "ECONNRESET" }));
   }
   setTimeout(ms, callback) {
     if (callback)
       this.once("timeout", callback);
-    this.#idle = ms > 0 ? ms : 0;
-    this.#touch();
-    return this;
+    return this.#idle = ms > 0 ? ms : 0, this.#touch(), this;
   }
   setNoDelay() {
     return this;
@@ -215,275 +178,204 @@ class ChannelSocket extends Duplex {
   destroySoon() {
     if (this.writableFinished)
       this.destroy();
-    else {
-      this.once("finish", () => this.destroy());
-      this.end();
-    }
+    else
+      this.once("finish", () => this.destroy()), this.end();
   }
   _read() {
-    if (this.#owed < GRANT_AT)
+    if (this.#owed < 32768)
       return;
-    const owed = this.#owed;
-    this.#owed = 0;
-    this.#allowed += owed;
-    this.#mux.send(WINDOW, this.#id, u32(owed));
+    let owed = this.#owed;
+    this.#owed = 0, this.#allowed += owed, this.#mux.send(5, this.#id, u32(owed));
   }
   _write(chunk, _encoding, done) {
-    this.#pending.push({ data: chunk, done });
-    this.#touch();
-    this.#flush();
+    this.#pending.push({ data: chunk, done }), this.#touch(), this.#flush();
   }
   _final(done) {
-    this.#finish = done;
-    this.#flush();
+    this.#finish = done, this.#flush();
   }
   _destroy(error, done) {
     clearTimeout(this.#timer);
-    const closedBoth = this.#sentFin && this.#gotFin;
+    let closedBoth = this.#sentFin && this.#gotFin;
     if (this.#reset || closedBoth)
-      this.#mux.forget(this.#id, false);
-    else if (error) {
-      this.#mux.send(RST, this.#id, Buffer.from(error.message || "closed"));
-      this.#mux.forget(this.#id, false);
-    } else {
+      this.#mux.forget(this.#id, !1);
+    else if (error)
+      this.#mux.send(4, this.#id, Buffer.from(error.message || "closed")), this.#mux.forget(this.#id, !1);
+    else {
       if (!this.#sentFin)
-        this.#mux.send(FIN, this.#id);
-      this.#sentFin = true;
-      this.#mux.forget(this.#id, true);
+        this.#mux.send(3, this.#id);
+      this.#sentFin = !0, this.#mux.forget(this.#id, !0);
     }
     done(error);
   }
   #abort(reason) {
-    this.#mux.send(RST, this.#id, Buffer.from(reason));
-    this.reset(reason);
+    this.#mux.send(4, this.#id, Buffer.from(reason)), this.reset(reason);
   }
   #touch() {
-    clearTimeout(this.#timer);
-    if (this.#idle === 0 || this.destroyed)
+    if (clearTimeout(this.#timer), this.#idle === 0 || this.destroyed)
       return;
-    this.#timer = setTimeout(() => this.emit("timeout"), this.#idle);
-    this.#timer.unref?.();
+    this.#timer = setTimeout(() => this.emit("timeout"), this.#idle), this.#timer.unref?.();
   }
   #flush() {
     while (this.#pending.length > 0 && this.#credit > 0 && !this.destroyed) {
-      const item = this.#pending[0];
-      const take = Math.min(this.#credit, MAX_PAYLOAD, item.data.length);
-      this.#mux.send(DATA, this.#id, item.data.subarray(0, take));
-      this.#credit -= take;
-      item.data = item.data.subarray(take);
-      if (item.data.length === 0) {
-        this.#pending.shift();
-        item.done();
-      }
+      let item = this.#pending[0], take = Math.min(this.#credit, 65536, item.data.length);
+      if (this.#mux.send(2, this.#id, item.data.subarray(0, take)), this.#credit -= take, item.data = item.data.subarray(take), item.data.length === 0)
+        this.#pending.shift(), item.done();
     }
     if (this.#pending.length === 0 && this.#finish && !this.destroyed) {
-      const finish = this.#finish;
-      this.#finish = null;
-      this.#sentFin = true;
-      this.#mux.send(FIN, this.#id);
-      finish();
+      let finish = this.#finish;
+      this.#finish = null, this.#sentFin = !0, this.#mux.send(3, this.#id), finish();
     }
   }
 }
-var accepts = new Map;
-var channel = null;
-var quitting = false;
+var accepts = /* @__PURE__ */ new Map, channel = null, quitting = !1;
 function gone(reason) {
-  channel?.mux.close(reason);
-  process.stderr.write(`acdev: the backend channel closed (${reason}); exiting
-`);
-  process.exit(0);
+  channel?.mux.close(reason), process.stderr.write(`acdev: the backend channel closed (${reason}); exiting
+`), process.exit(0);
 }
 function hold() {
   if (!channel)
     return;
   if (quitting && accepts.size === 0 && channel.mux.active === 0) {
-    const { output } = channel;
-    channel = null;
-    output.end(() => process.exit(0));
+    let { output } = channel;
+    channel = null, output.end(() => process.exit(0));
   } else if (accepts.size > 0 || channel.mux.active > 0)
     channel.input.ref();
   else
     channel.input.unref();
 }
 function shutdown() {
-  quitting = true;
-  for (const { stop } of [...accepts.values()])
+  quitting = !0;
+  for (let { stop } of [...accepts.values()])
     stop();
   hold();
 }
 function open() {
-  const input = new net.Socket({ fd: 3, readable: true, writable: false });
-  const output = new net.Socket({ fd: 4, readable: false, writable: true });
-  const write = (frame) => void output.write(frame);
-  const mux = new Mux({ write, lookup: (port) => accepts.get(port)?.accept, changed: hold, shutdown });
-  input.on("data", (chunk) => {
+  let input = new net.Socket({ fd: 3, readable: !0, writable: !1 }), output = new net.Socket({ fd: 4, readable: !1, writable: !0 }), mux = new Mux({ write: (frame) => void output.write(frame), lookup: (port) => accepts.get(port)?.accept, changed: hold, shutdown });
+  return input.on("data", (chunk) => {
     try {
       mux.receive(chunk);
     } catch (error) {
       gone(error.message);
     }
-  });
-  input.on("end", () => gone("end of input"));
-  input.on("error", (error) => gone(error.message));
-  output.on("error", (error) => gone(error.message));
-  return { mux, input, output };
+  }), input.on("end", () => gone("end of input")), input.on("error", (error) => gone(error.message)), output.on("error", (error) => gone(error.message)), { mux, input, output };
 }
 function channelMode(env, bun) {
-  return !bun && env["ACDE_APP_CHANNEL"] === "fd";
+  return !bun && env.ACDE_APP_CHANNEL === "fd";
 }
 function serveChannel(port, accept, stop) {
   if (accepts.has(port))
-    return false;
-  accepts.set(port, { accept, stop });
-  channel ??= open();
-  hold();
-  return true;
+    return !1;
+  return accepts.set(port, { accept, stop }), channel ??= open(), hold(), !0;
 }
 function unserveChannel(port) {
-  accepts.delete(port);
-  hold();
+  accepts.delete(port), hold();
 }
-var stoppers = new Set;
-var control = null;
-var controlLost = false;
+var stoppers = /* @__PURE__ */ new Set, control = null, controlLost = !1;
 function lost(error) {
   process.stderr.write(`acdev: the control channel failed (${error.message}); not reading it
-`);
-  control?.close();
-  control = null;
-  controlLost = true;
+`), control?.close(), control = null, controlLost = !0;
 }
 function onControl() {
-  const decoder = new Decoder;
+  let decoder = new Decoder;
   return (chunk) => {
-    for (const { type, stream } of decoder.push(chunk)) {
-      if (type !== SHUTDOWN || stream !== 0 || quitting)
+    for (let { type, stream } of decoder.push(chunk)) {
+      if (type !== 6 || stream !== 0 || quitting)
         continue;
-      quitting = true;
-      const stopping = [...stoppers].map(async (stop) => await stop());
+      quitting = !0;
+      let stopping = [...stoppers].map(async (stop) => await stop());
       Promise.allSettled(stopping).then(() => process.exit(0));
     }
   };
 }
 function readControl() {
-  const receive = onControl();
-  if (typeof Bun !== "undefined") {
-    const reader = Bun.file(3).stream().getReader();
-    (async () => {
+  let receive = onControl();
+  if (typeof Bun < "u") {
+    let reader = Bun.file(3).stream().getReader();
+    return (async () => {
       for (;; ) {
-        const { done, value } = await reader.read();
+        let { done, value } = await reader.read();
         if (done)
           return;
         receive(Buffer.from(value));
       }
-    })().catch(lost);
-    return { close: () => void reader.cancel().catch(() => {
+    })().catch(lost), { close: () => void reader.cancel().catch(() => {
       return;
     }) };
   }
-  const input = new net.Socket({ fd: 3, readable: true, writable: false });
-  input.on("data", (chunk) => {
+  let input = new net.Socket({ fd: 3, readable: !0, writable: !1 });
+  return input.on("data", (chunk) => {
     try {
       receive(chunk);
     } catch (error) {
       lost(error);
     }
-  });
-  input.on("error", lost);
-  return { close: () => input.destroy() };
+  }), input.on("error", lost), { close: () => input.destroy() };
 }
 function controlMode(env, bun) {
-  return !channelMode(env, bun) && env["ACDE_APP_CONTROL"] === "fd";
+  return !channelMode(env, bun) && env.ACDE_APP_CONTROL === "fd";
 }
 function serveControl(stop) {
-  stoppers.add(stop);
-  if (!control && !controlLost) {
+  if (stoppers.add(stop), !control && !controlLost)
     try {
       control = readControl();
     } catch (error) {
       lost(error);
     }
-  }
   return () => {
     if (!stoppers.delete(stop) || stoppers.size > 0 || quitting)
       return;
-    control?.close();
-    control = null;
+    control?.close(), control = null;
   };
 }
 
-// vendor/acdev-2.0.4/session/sockets.ts
+// src/session/sockets.ts
 var path = process.getBuiltinModule("node:path");
-var WINDOWS_PATH_MAX = 107;
 function paths(platform) {
   return platform === "win32" ? path.win32 : path.posix;
 }
 function socketDir(env = process.env, platform = process.platform) {
-  const set = env["ACDE_APP_SOCKETS"];
+  let set = env.ACDE_APP_SOCKETS;
   if (set)
     return set;
-  const id = env["ACDE_APP_ID"];
-  if (!id || !/^[\w-]+$/.test(id)) {
-    throw new Error("acdev: no ACDE_APP_SOCKETS or ACDE_APP_ID: cannot tell which unix socket directory to listen in");
-  }
-  const runtime = env["XDG_RUNTIME_DIR"] || (platform === "win32" ? "" : `/run/user/${process.getuid?.() ?? 0}`);
-  if (!runtime) {
-    throw new Error("acdev: no ACDE_APP_SOCKETS or XDG_RUNTIME_DIR: on Windows the runtime names the directory");
-  }
+  let id = env.ACDE_APP_ID;
+  if (!id || !/^[\w-]+$/.test(id))
+    throw Error("acdev: no ACDE_APP_SOCKETS or ACDE_APP_ID: cannot tell which unix socket directory to listen in");
+  let runtime = env.XDG_RUNTIME_DIR || (platform === "win32" ? "" : `/run/user/${process.getuid?.() ?? 0}`);
+  if (!runtime)
+    throw Error("acdev: no ACDE_APP_SOCKETS or XDG_RUNTIME_DIR: on Windows the runtime names the directory");
   return paths(platform).join(runtime, "acde", "apps", id);
 }
 function socketPath(port, env = process.env, platform = process.platform) {
-  const socket = paths(platform).join(socketDir(env, platform), `${port}.sock`);
-  const bytes = Buffer.byteLength(socket);
-  if (platform === "win32" && bytes > WINDOWS_PATH_MAX) {
-    const message = `acdev: the socket path ${socket} is ${bytes} bytes, Windows allows ${WINDOWS_PATH_MAX}: use a shorter directory`;
-    throw Object.assign(new Error(message), { code: "ENAMETOOLONG" });
+  let socket = paths(platform).join(socketDir(env, platform), `${port}.sock`), bytes = Buffer.byteLength(socket);
+  if (platform === "win32" && bytes > 107) {
+    let message = `acdev: the socket path ${socket} is ${bytes} bytes, Windows allows 107: use a shorter directory`;
+    throw Object.assign(Error(message), { code: "ENAMETOOLONG" });
   }
   return socket;
 }
 
-// vendor/acdev-2.0.4/build/listen.ts
-var dgram = process.getBuiltinModule("node:dgram");
-var { chmodSync, lstatSync, mkdirSync, statSync, unlinkSync } = process.getBuiltinModule("node:fs");
-var http = process.getBuiltinModule("node:http");
-var https = process.getBuiltinModule("node:https");
-var net2 = process.getBuiltinModule("node:net");
-var { dirname } = process.getBuiltinModule("node:path");
-var { Readable } = process.getBuiltinModule("node:stream");
-var tls = process.getBuiltinModule("node:tls");
-var SEND_BUFFER = 1 << 20;
-var FD_SCAN = 4096;
-var SOL_SOCKET = 65535;
-var SO_SNDBUF = 4097;
-var AF_UNIX = 1;
-var SOCKADDR_UN = 106;
-var INSTALLED = Symbol.for("acde.listen");
-var SERVE = Symbol.for("acde.serve");
-var live = new Set;
+// src/build/listen.ts
+var dgram = process.getBuiltinModule("node:dgram"), { chmodSync, lstatSync, mkdirSync, statSync, unlinkSync } = process.getBuiltinModule("node:fs"), http = process.getBuiltinModule("node:http"), https = process.getBuiltinModule("node:https"), net2 = process.getBuiltinModule("node:net"), { dirname } = process.getBuiltinModule("node:path"), { Readable } = process.getBuiltinModule("node:stream"), tls = process.getBuiltinModule("node:tls"), SEND_BUFFER = 1048576, FD_SCAN = 4096, SOL_SOCKET = 65535, SO_SNDBUF = 4097, AF_UNIX = 1, SOCKADDR_UN = 106, INSTALLED = Symbol.for("acde.listen"), SERVE = Symbol.for("acde.serve"), live = /* @__PURE__ */ new Set;
 function toPort(value) {
-  if (value === undefined || value === null || value === "")
+  if (value === void 0 || value === null || value === "")
     return;
-  const port = typeof value === "string" ? Number(value) : value;
-  if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535) {
-    throw new RangeError(`acdev: bad port ${String(value)}`);
-  }
+  let port = typeof value === "string" ? Number(value) : value;
+  if (typeof port !== "number" || !Number.isInteger(port) || port < 0 || port > 65535)
+    throw RangeError(`acdev: bad port ${String(value)}`);
   return port;
 }
 function envPort() {
-  const env = process.env;
-  return toPort(env["BUN_PORT"]) ?? toPort(env["PORT"]) ?? toPort(env["NODE_PORT"]) ?? 3000;
+  let env = process.env;
+  return toPort(env.BUN_PORT) ?? toPort(env.PORT) ?? toPort(env.NODE_PORT) ?? 3000;
 }
 function refuse(what) {
-  throw Object.assign(new Error(`acdev: ${what}: an acde app listens on unix sockets only`), { code: "EACCES" });
+  throw Object.assign(Error(`acdev: ${what}: an acde app listens on unix sockets only`), { code: "EACCES" });
 }
 function prepare(port) {
-  const path = socketPath(port);
-  const dir = dirname(path);
-  mkdirSync(dir, { recursive: true, mode: 448 });
-  if (process.platform !== "win32")
+  let path = socketPath(port), dir = dirname(path);
+  if (mkdirSync(dir, { recursive: !0, mode: 448 }), process.platform !== "win32")
     chmodSync(dir, 448);
-  if (!live.has(path)) {
+  if (!live.has(path))
     try {
       if (lstatSync(path).isSocket())
         unlinkSync(path);
@@ -491,19 +383,16 @@ function prepare(port) {
       if (error.code !== "ENOENT")
         throw error;
     }
-  }
   return path;
 }
 var libc;
 function darwinLibc() {
-  if (libc !== undefined)
+  if (libc !== void 0)
     return libc;
-  libc = null;
-  if (typeof Bun === "undefined" || process.platform !== "darwin")
+  if (libc = null, typeof Bun > "u" || process.platform !== "darwin")
     return libc;
   try {
-    const ffi = process.getBuiltinModule("bun:ffi");
-    libc = ffi.dlopen("/usr/lib/libSystem.B.dylib", {
+    libc = process.getBuiltinModule("bun:ffi").dlopen("/usr/lib/libSystem.B.dylib", {
       getsockname: { args: ["i32", "ptr", "ptr"], returns: "i32" },
       setsockopt: { args: ["i32", "i32", "i32", "ptr", "u32"], returns: "i32" }
     }).symbols;
@@ -511,7 +400,7 @@ function darwinLibc() {
   return libc;
 }
 function widenSendBuffer(path) {
-  const c = darwinLibc();
+  let c = darwinLibc();
   if (!c)
     return;
   let bound;
@@ -520,17 +409,13 @@ function widenSendBuffer(path) {
   } catch {
     return;
   }
-  const address = new Uint8Array(SOCKADDR_UN);
-  const length = new Uint32Array(1);
-  const size = new Int32Array([SEND_BUFFER]);
+  let address = new Uint8Array(SOCKADDR_UN), length = new Uint32Array(1), size = new Int32Array([SEND_BUFFER]);
   for (let fd = 0;fd < FD_SCAN; fd++) {
-    length[0] = SOCKADDR_UN;
-    if (c.getsockname(fd, address, length) !== 0 || address[1] !== AF_UNIX || length[0] <= 2)
+    if (length[0] = SOCKADDR_UN, c.getsockname(fd, address, length) !== 0 || address[1] !== AF_UNIX || length[0] <= 2)
       continue;
-    const name = address.subarray(2, Math.min(length[0], SOCKADDR_UN));
-    const end = name.indexOf(0);
+    let name = address.subarray(2, Math.min(length[0], SOCKADDR_UN)), end = name.indexOf(0);
     try {
-      const found = statSync(Buffer.from(end < 0 ? name : name.subarray(0, end)).toString());
+      let found = statSync(Buffer.from(end < 0 ? name : name.subarray(0, end)).toString());
       if (found.dev !== bound.dev || found.ino !== bound.ino)
         continue;
     } catch {
@@ -541,245 +426,198 @@ function widenSendBuffer(path) {
   }
 }
 function controlled(stop) {
-  return controlMode(process.env, typeof Bun !== "undefined") ? serveControl(stop) : () => {
+  return controlMode(process.env, typeof Bun < "u") ? serveControl(stop) : () => {
     return;
   };
 }
 function onSocket(options, path) {
-  const mapped = Object.create(options);
-  for (const key of ["port", "hostname", "host", "reusePort", "ipv6Only"])
-    mapped[key] = undefined;
-  mapped["unix"] = path;
-  return mapped;
+  let mapped = Object.create(options);
+  for (let key of ["port", "hostname", "host", "reusePort", "ipv6Only"])
+    mapped[key] = void 0;
+  return mapped.unix = path, mapped;
 }
-var announced = new Set;
+var announced = /* @__PURE__ */ new Set;
 function announce(port) {
   if (announced.has(port))
     return;
-  announced.add(port);
-  console.log(`acdev: port ${port} is served through acde, not over TCP: the app's pages reach it ` + `(a relative URL such as /api/\u2026, or localhost:${port}); other programs on this machine cannot`);
+  announced.add(port), console.log(`acdev: port ${port} is served through acde, not over TCP: the app's pages reach it ` + `(a relative URL such as /api/…, or localhost:${port}); other programs on this machine cannot`);
 }
 function looksBound(server, port, hostname) {
-  const host = hostname && hostname !== "0.0.0.0" && hostname !== "::" ? hostname : "localhost";
-  const shown = host.includes(":") ? `[${host}]` : host;
-  Object.defineProperties(server, {
-    port: { configurable: true, value: port },
-    hostname: { configurable: true, value: host },
-    url: { configurable: true, value: new URL(`http://${shown}:${port}/`) }
-  });
-  return server;
+  let host = hostname && hostname !== "0.0.0.0" && hostname !== "::" ? hostname : "localhost", shown = host.includes(":") ? `[${host}]` : host;
+  return Object.defineProperties(server, {
+    port: { configurable: !0, value: port },
+    hostname: { configurable: !0, value: host },
+    url: { configurable: !0, value: new URL(`http://${shown}:${port}/`) }
+  }), server;
 }
 function onUnix(original, fallback) {
   return function(...args) {
-    const options = args[0];
-    if (options === null || typeof options !== "object" || options["unix"] != null)
+    let options = args[0];
+    if (options === null || typeof options !== "object" || options.unix != null)
       return original.apply(Bun, args);
-    const port = toPort(options["port"]) ?? fallback();
-    const path = prepare(port);
-    const server = original.call(Bun, onSocket(options, path), ...args.slice(1));
-    live.add(path);
-    widenSendBuffer(path);
-    announce(port);
-    const stop = server["stop"];
-    const release = controlled(() => server["stop"]());
-    server["stop"] = function(...rest) {
-      live.delete(path);
-      release();
-      return stop.apply(server, rest);
-    };
-    return looksBound(server, port, options["hostname"]);
+    let port = toPort(options.port) ?? fallback(), path = prepare(port), server = original.call(Bun, onSocket(options, path), ...args.slice(1));
+    live.add(path), widenSendBuffer(path), announce(port);
+    let stop = server.stop, release = controlled(() => server.stop());
+    return server.stop = function(...rest) {
+      return live.delete(path), release(), stop.apply(server, rest);
+    }, looksBound(server, port, options.hostname);
   };
 }
 function patchBun() {
-  if (typeof Bun === "undefined")
+  if (typeof Bun > "u")
     return;
-  const bun = Bun;
-  bun["serve"] = onUnix(bun["serve"], envPort);
-  bun["listen"] = onUnix(bun["listen"], () => 0);
-  const udp = bun["udpSocket"];
-  if (udp) {
-    bun["udpSocket"] = function(...args) {
-      const options = args[0];
-      if (options && typeof options === "object" && toPort(options["port"])) {
-        refuse(`UDP socket on port ${String(options["port"])}`);
-      }
+  let bun = Bun;
+  bun.serve = onUnix(bun.serve, envPort), bun.listen = onUnix(bun.listen, () => 0);
+  let udp = bun.udpSocket;
+  if (udp)
+    bun.udpSocket = function(...args) {
+      let options = args[0];
+      if (options && typeof options === "object" && toPort(options.port))
+        refuse(`UDP socket on port ${String(options.port)}`);
       return udp.apply(Bun, args);
     };
-  }
 }
 function nodeArgs(args) {
-  const rest = [...args];
-  const cb = typeof rest.at(-1) === "function" ? [rest.pop()] : [];
-  const first = rest[0];
+  let rest = [...args], cb = typeof rest.at(-1) === "function" ? [rest.pop()] : [], first = rest[0];
   if (first !== null && typeof first === "object") {
-    const o = first;
-    if (o["path"] != null)
+    let o = first;
+    if (o.path != null)
       return null;
-    if ("fd" in o || "_handle" in o || first instanceof net2.Server || first instanceof net2.Socket) {
+    if ("fd" in o || "_handle" in o || first instanceof net2.Server || first instanceof net2.Socket)
       refuse("listen on a handle or file descriptor");
-    }
-    const options = {};
-    for (const key of ["backlog", "exclusive", "readableAll", "writableAll", "signal"]) {
-      if (o[key] !== undefined)
+    let options = {};
+    for (let key of ["backlog", "exclusive", "readableAll", "writableAll", "signal"])
+      if (o[key] !== void 0)
         options[key] = o[key];
-    }
-    return { port: toPort(o["port"]) ?? 0, host: typeof o["host"] === "string" ? o["host"] : undefined, options, cb };
+    return { port: toPort(o.port) ?? 0, host: typeof o.host === "string" ? o.host : void 0, options, cb };
   }
   if (typeof first === "string" && !(Number(first) >= 0))
     return null;
-  const options = {};
-  const backlog = rest.slice(1).find((arg) => typeof arg === "number");
-  if (backlog !== undefined)
-    options["backlog"] = backlog;
-  return { port: toPort(first) ?? 0, host: typeof rest[1] === "string" ? rest[1] : undefined, options, cb };
+  let options = {}, backlog = rest.slice(1).find((arg) => typeof arg === "number");
+  if (backlog !== void 0)
+    options.backlog = backlog;
+  return { port: toPort(first) ?? 0, host: typeof rest[1] === "string" ? rest[1] : void 0, options, cb };
 }
 function listenChannel(server, mapped) {
-  const { port } = mapped;
-  const host = mapped.host && net2.isIP(mapped.host) ? mapped.host : "::";
-  for (const cb of mapped.cb)
+  let { port } = mapped, host = mapped.host && net2.isIP(mapped.host) ? mapped.host : "::";
+  for (let cb of mapped.cb)
     server.once("listening", cb);
   if (!serveChannel(port, (socket) => void server.emit("connection", socket), () => server.close())) {
-    const message = `acdev: listen EADDRINUSE: port ${port} is already served`;
-    const taken = Object.assign(new Error(message), { code: "EADDRINUSE" });
-    process.nextTick(() => server.emit("error", taken));
-    return server;
+    let message = `acdev: listen EADDRINUSE: port ${port} is already served`, taken = Object.assign(Error(message), { code: "EADDRINUSE" });
+    return process.nextTick(() => server.emit("error", taken)), server;
   }
-  let listening = true;
-  const close = Object.getPrototypeOf(server).close;
-  const stop = () => {
+  let listening = !0, close = Object.getPrototypeOf(server).close, stop = () => {
     if (!listening)
-      return false;
-    listening = false;
-    unserveChannel(port);
-    return true;
+      return !1;
+    return listening = !1, unserveChannel(port), !0;
   };
   Object.defineProperties(server, {
-    listening: { configurable: true, get: () => listening },
+    listening: { configurable: !0, get: () => listening },
     address: {
-      configurable: true,
-      writable: true,
+      configurable: !0,
+      writable: !0,
       value: () => listening ? { address: host, family: net2.isIPv6(host) ? "IPv6" : "IPv4", port } : null
     },
     close: {
-      configurable: true,
-      writable: true,
+      configurable: !0,
+      writable: !0,
       value: function(cb) {
-        const was = stop();
+        let was = stop();
         if (typeof cb === "function") {
-          const notRunning = Object.assign(new Error("Server is not running."), { code: "ERR_SERVER_NOT_RUNNING" });
+          let notRunning = Object.assign(Error("Server is not running."), { code: "ERR_SERVER_NOT_RUNNING" });
           this.once("close", () => was ? cb() : cb(notRunning));
         }
         return close.call(this);
       }
     }
   });
-  const signal = mapped.options["signal"];
+  let signal = mapped.options.signal;
   if (signal?.aborted)
     stop();
   else
-    signal?.addEventListener("abort", () => server.close(), { once: true });
-  process.nextTick(() => listening ? server.emit("listening") : undefined);
-  return server;
+    signal?.addEventListener("abort", () => server.close(), { once: !0 });
+  return process.nextTick(() => listening ? server.emit("listening") : void 0), server;
 }
-var patched = new WeakSet;
+var patched = /* @__PURE__ */ new WeakSet;
 function patchListen(proto) {
   if (!Object.hasOwn(proto, "listen") || patched.has(proto))
     return;
   patched.add(proto);
-  const target = proto;
-  const listen = target.listen;
+  let target = proto, listen = target.listen;
   target.listen = function(...args) {
-    const mapped = nodeArgs(args);
+    let mapped = nodeArgs(args);
     if (!mapped)
       return listen.apply(this, args);
-    if (channelMode(process.env, typeof Bun !== "undefined")) {
-      announce(mapped.port);
-      return listenChannel(this, mapped);
-    }
-    const path = prepare(mapped.port);
-    const server = this;
+    if (channelMode(process.env, typeof Bun < "u"))
+      return announce(mapped.port), listenChannel(this, mapped);
+    let path = prepare(mapped.port), server = this;
     delete server.address;
-    const address = server.address;
-    const host = mapped.host && net2.isIP(mapped.host) ? mapped.host : "::";
-    Object.defineProperty(server, "address", {
-      configurable: true,
-      writable: true,
+    let address = server.address, host = mapped.host && net2.isIP(mapped.host) ? mapped.host : "::";
+    return Object.defineProperty(server, "address", {
+      configurable: !0,
+      writable: !0,
       value: function() {
-        const real = address.call(this);
+        let real = address.call(this);
         return real == null ? real : { address: host, family: net2.isIPv6(host) ? "IPv6" : "IPv4", port: mapped.port };
       }
-    });
-    server.once("listening", () => {
-      live.add(path);
-      widenSendBuffer(path);
-      announce(mapped.port);
-      const release = controlled(() => new Promise((done) => server.close(done)));
+    }), server.once("listening", () => {
+      live.add(path), widenSendBuffer(path), announce(mapped.port);
+      let release = controlled(() => new Promise((done) => server.close(done)));
       server.once("close", release);
-    });
-    server.once("close", () => live.delete(path));
-    return listen.call(this, { ...mapped.options, path }, ...mapped.cb);
+    }), server.once("close", () => live.delete(path)), listen.call(this, { ...mapped.options, path }, ...mapped.cb);
   };
 }
 function patchUdp() {
-  const proto = dgram.Socket.prototype;
-  const bind = proto.bind;
+  let proto = dgram.Socket.prototype, bind = proto.bind;
   proto.bind = function(...args) {
-    const first = args[0];
-    const port = first !== null && typeof first === "object" ? first["port"] : typeof first === "function" ? 0 : first;
+    let first = args[0], port = first !== null && typeof first === "object" ? first.port : typeof first === "function" ? 0 : first;
     if (toPort(port))
       refuse(`UDP bind to port ${String(port)}`);
     return bind.apply(this, args);
   };
 }
-var HOP = new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "http2-settings", "proxy-connection"]);
+var HOP = /* @__PURE__ */ new Set(["connection", "keep-alive", "transfer-encoding", "upgrade", "http2-settings", "proxy-connection"]);
 function toRequest(req, signal) {
-  const headers = new Headers;
+  let headers = /* @__PURE__ */ new Headers;
   for (let i = 0;i + 1 < req.rawHeaders.length; i += 2) {
-    const name = req.rawHeaders[i];
+    let name = req.rawHeaders[i];
     if (name.startsWith(":") || HOP.has(name.toLowerCase()))
       continue;
     try {
       headers.append(name, req.rawHeaders[i + 1]);
     } catch {}
   }
-  const method = req.method ?? "GET";
-  const body = method === "GET" || method === "HEAD" ? null : Readable.toWeb(req);
-  const init = { method, headers, signal, ...body && { body, duplex: "half" } };
+  let method = req.method ?? "GET", body = method === "GET" || method === "HEAD" ? null : Readable.toWeb(req), init = { method, headers, signal, ...body && { body, duplex: "half" } };
   return new Request(new URL(req.url ?? "/", `http://${req.headers.host || "localhost"}`).href, init);
 }
 async function send(response, req, res) {
-  const head = [];
-  for (const [name, value] of response.headers)
+  let head = [];
+  for (let [name, value] of response.headers)
     if (name !== "set-cookie")
       head.push(name, value);
-  for (const cookie of response.headers.getSetCookie())
+  for (let cookie of response.headers.getSetCookie())
     head.push("set-cookie", cookie);
-  res.writeHead(response.status, response.statusText || undefined, head);
-  if (!response.body || req.method === "HEAD") {
-    res.end();
-    await response.body?.cancel().catch(() => {
+  if (res.writeHead(response.status, response.statusText || void 0, head), !response.body || req.method === "HEAD") {
+    res.end(), await response.body?.cancel().catch(() => {
       return;
     });
     return;
   }
-  const reader = response.body.getReader();
+  let reader = response.body.getReader();
   res.once("close", () => {
     if (!res.writableFinished)
       reader.cancel().catch(() => {
         return;
       });
   });
-  const writable = () => new Promise((resolve) => {
-    const done = () => {
-      res.off("drain", done);
-      res.off("close", done);
-      resolve();
+  let writable = () => new Promise((resolve) => {
+    let done = () => {
+      res.off("drain", done), res.off("close", done), resolve();
     };
-    res.on("drain", done);
-    res.on("close", done);
+    res.on("drain", done), res.on("close", done);
   });
   for (;; ) {
-    const { done, value } = await reader.read();
+    let { done, value } = await reader.read();
     if (done || res.destroyed)
       break;
     if (!res.write(value))
@@ -789,7 +627,7 @@ async function send(response, req, res) {
     res.end();
 }
 async function respond(app, server, req, res) {
-  const aborted = new AbortController;
+  let aborted = new AbortController;
   res.once("close", () => {
     if (!res.writableFinished)
       aborted.abort();
@@ -805,14 +643,11 @@ async function respond(app, server, req, res) {
     }
     if (res.destroyed)
       return;
-    if (!(response instanceof Response)) {
-      const got = response === undefined ? "nothing" : typeof response;
-      throw new TypeError(`acdev: the fetch handler returned ${got}, not a Response`);
-    }
+    if (!(response instanceof Response))
+      throw TypeError(`acdev: the fetch handler returned ${response === void 0 ? "nothing" : typeof response}, not a Response`);
     await send(response, req, res);
   } catch (error) {
-    console.error(error);
-    if (res.headersSent)
+    if (console.error(error), res.headersSent)
       res.destroy();
     else
       res.writeHead(500, { "content-type": "text/plain" }).end("Internal Server Error");
@@ -821,10 +656,7 @@ async function respond(app, server, req, res) {
 function serve(app) {
   if (!app || typeof app.fetch !== "function")
     return;
-  const port = toPort(app.port) ?? envPort();
-  const hostname = typeof app.hostname === "string" ? app.hostname : "localhost";
-  const facade = { upgrade: () => false, requestIP: () => null, port, hostname };
-  const server = http.createServer((req, res) => void respond(app, facade, req, res));
+  let port = toPort(app.port) ?? envPort(), hostname = typeof app.hostname === "string" ? app.hostname : "localhost", facade = { upgrade: () => !1, requestIP: () => null, port, hostname }, server = http.createServer((req, res) => void respond(app, facade, req, res));
   if (typeof app.unix === "string" && app.unix)
     server.listen(app.unix);
   else if (typeof app.hostname === "string" && app.hostname)
@@ -835,13 +667,11 @@ function serve(app) {
 }
 var global = globalThis;
 if (!global[INSTALLED]) {
-  global[INSTALLED] = CHANNEL_MARK;
-  if (typeof Bun === "undefined")
+  if (global[INSTALLED] = CHANNEL_MARK, typeof Bun > "u")
     global[SERVE] = serve;
-  patchBun();
-  if (typeof Bun === "undefined")
-    process.setSourceMapsEnabled?.(true);
-  for (const Server of [net2.Server, http.Server, https.Server, tls.Server])
+  if (patchBun(), typeof Bun > "u")
+    process.setSourceMapsEnabled?.(!0);
+  for (let Server of [net2.Server, http.Server, https.Server, tls.Server])
     patchListen(Server.prototype);
   patchUdp();
 }

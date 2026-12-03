@@ -5,7 +5,7 @@
   "label": "ONLYOFFICE",
   "multiple": true,
   "icon": "application-x-executable",
-  "entry": "index.html",
+  "entry": "/",
   "capabilities": {
     "network": true,
     "open": [
@@ -19,13 +19,9 @@
   ],
   "schemes": [],
   "backend": {
-    "entry": "backend/server.js",
+    "entry": "backend/server.mjs",
     "port": 3000,
-    "runtime": "node",
     "lifetime": "app",
-    "env": {
-      "OO_DATA_DIR": "${ACDE_APP_DATA}/onlyoffice"
-    },
     "files": [
       "backend/main.js",
       "backend/lib",
@@ -35,7 +31,10 @@
       "web/top-shell.js",
       "vendor/onlyoffice",
       "vendor/acdev",
-      "vendor/ONLYOFFICE-LICENSE.txt"
+      "vendor/ONLYOFFICE-LICENSE.txt",
+      "index.html",
+      "src/shell/library.js",
+      "src/ui/library.css"
     ]
   }
 }

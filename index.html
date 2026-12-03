@@ -6,4 +6,4 @@
 <form id="create-form"><label>文件名称<input id="document-title" name="title" maxlength="180" placeholder="未命名文件" autocomplete="off"></label><div class="actions"><button name="fileType" value="docx">新建文档</button><button name="fileType" value="xlsx">新建表格</button><button name="fileType" value="pptx">新建演示</button></div></form>
 <form id="import-form"><label id="import-label">从本机导入<input id="import-file" name="file" type="file" accept=".docx,.xlsx,.pptx,.doc,.xls,.ppt,.odt,.ods,.odp" required></label><button id="choose-file" type="button" hidden>选择本机文件</button><span id="selected-file" role="status"></span><button>导入并编辑</button></form></section>
 <section aria-labelledby="files-title"><div class="section-heading"><h2 id="files-title">我的文件</h2><button id="refresh" type="button">刷新列表</button></div><p id="status" role="status" aria-live="polite"></p><ul id="documents" aria-label="文档列表"></ul></section>
-<p id="error" role="alert" hidden></p></main><script type="module" src="./src/shell/library.js"></script></body></html>
+<p id="error" role="alert" hidden></p></main><script defer src="./src/shell/library.js"></script></body></html>

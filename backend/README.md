@@ -6,7 +6,7 @@ is over private Unix sockets. Upstream editor / DocService JS is **unmodified** 
 
 ## Process model
 
-`backend/server.js` is the acde backend entry (run by the system node/bun). The official
+`backend/server.mjs` is the acde backend entry (run by the system node/bun). The official
 DocService ships as a `pkg` binary whose own sources are V8 bytecode for its embedded Node
 v20.20.0, so they cannot run in the system runtime. The launcher therefore hands off to the
 official binary in **pkg project mode** (`PKG_EXECPATH=<execpath>`) executing `backend/main.js`.
@@ -29,8 +29,10 @@ and reaps the child. All listening sockets are created by the child.
   **callback** (`requestDefaults.socketPath`). Reads/writes disk directly; no HTTP self-call
   over the network.
 
-`<data>` = `OO_DATA_DIR` (acde filters this env; the launcher re-applies `OO_VERIFY_DATA`),
-default `~/.local/share/dopame-onlyoffice`.
+`<data>` = `${ACDE_APP_DATA}/onlyoffice`, derived explicitly by the launcher.
+Custom terminal variables are filtered by 1.2.3. Missing `ACDE_APP_DATA` is an
+error rather than a fallback to another data directory. Standalone backend tests
+may still set `OO_DATA_DIR` when starting `main.js` directly.
 
 ## Reproducible setup
 
@@ -48,8 +50,8 @@ font_selection.bin) are official generator outputs, not source edits. Licenses:
 ## Run
 
 acde app backend declaration (integration task owns `acde.config.jsonc`):
-`backend: { entry: "backend/server.js", port: 3000, runtime: "node" }`, assets map `backend/`,
-`vendor/`, `web/`. Env: `OO_VENDOR` (path to `vendor/onlyoffice`), `OO_DATA_DIR`/`OO_VERIFY_DATA`,
+`backend: { entry: "backend/server.mjs", port: 3000, lifetime: "app" }`, assets map `backend/`,
+`vendor/`, `web/`. Env: `OO_VENDOR` (path to `vendor/onlyoffice`), `OO_DATA_DIR` (standalone tests only),
 `OO_WEB_TOPSHELL` (path to `web/top-shell.js`), `OO_APP_ORIGIN` (default `acde.local`).
 
 Standalone verification (no acde):
@@ -64,7 +66,7 @@ OO_DATA_DIR=/tmp/oo-test PKG_EXECPATH="$PWD/vendor/onlyoffice/server/DocService/
 
 acde's page-worker ignores `<base href>` and resolves relative scripts against the page URL,
 so the editor must live at its original path. `GET /editor/{id}?userId&userName&mode` returns
-**302** to `/web-apps/apps/{editor}/main/index.html?id={id}&userId&userName&mode`; that handler
+**explicit navigation** to `/web-apps/apps/{editor}/main/index.html?id={id}&userId&userName&mode`; that handler
 injects `window.__OO_DOC_ID__` / `window.__OO_EDITOR_QUERY__` and `<script src="/top-shell.js">`.
 `/top-shell.js` serves the frontend `web/top-shell.js` (override `OO_TOPSHELL`).
 

@@ -1,4 +1,3 @@
-'use strict';
 // acde backend entry (run by the system node/bun). The official DocService ships as a pkg
 // binary whose own sources are V8 bytecode for its embedded Node v20, so they cannot run in
 // the system runtime. We hand the work to the official binary running in pkg project mode
@@ -6,9 +5,11 @@
 // long-lived MAIN service process (DocService + embedded converter + integration adapter).
 // This launcher stays alive only because acde monitors the pid it spawned; it forwards
 // signals and reaps the child. All listening sockets are created by the child.
-const path = require('node:path');
-const fs = require('node:fs');
-const { spawn } = require('node:child_process');
+import path from 'node:path';
+import fs from 'node:fs';
+import { spawn } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 const REPO = path.resolve(__dirname, '..');
 const DS = process.env.OO_DOCSERVICE || path.join(process.env.OO_VENDOR || path.join(REPO, 'vendor', 'onlyoffice'), 'server', 'DocService', 'docservice');
@@ -25,10 +26,10 @@ for (const fd of [3, 4]) {
 }
 
 const env = { ...process.env, PKG_EXECPATH: DS };
-// acde's runtime filters OO_DATA_DIR from the backend env; set it explicitly for the child
-// so an isolated verification data dir actually takes effect (OO_VERIFY_DATA survives).
-env.OO_DATA_DIR = process.env.OO_DATA_DIR || process.env.OO_VERIFY_DATA || env.OO_DATA_DIR;
-if (process.env.OO_VERIFY_DATA) env.OO_DATA_DIR = process.env.OO_VERIFY_DATA;
+// 1.2.3 filters custom launch environment and does not package backend.env.
+// Derive storage from the runtime's per-app directory, never the user's home.
+if (!process.env.ACDE_APP_DATA) throw new Error('ACDE_APP_DATA is required');
+env.OO_DATA_DIR = path.join(process.env.ACDE_APP_DATA, 'onlyoffice');
 const child = spawn(DS, [MAIN], { env, stdio, cwd: REPO });
 
 let shuttingDown = false;

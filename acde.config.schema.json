@@ -59,7 +59,7 @@
             "cra",
             "script"
           ],
-          "description": "Framework used to check the project. For a framework build, pass prebuilt browser assets to acdev build --web-root."
+          "description": "How to build: auto (default) recognizes the framework from the dependencies (Next.js, Nuxt, SvelteKit, Astro, React Router, Remix, Angular, Vite, Create React App, or package.json's build script) and uses its own build; none uses acdev's bundler (Bun.build, the entry is HTML or a module)"
         },
         "capabilities": {
           "type": "object",
@@ -115,7 +115,7 @@
             },
             "session": {
               "type": "boolean",
-              "description": "acde:session (sign out, language …; a shell module, for system apps only)"
+              "description": "acde:session (sign out, language \u2026; a shell module, for system apps only)"
             },
             "desktops": {
               "type": "boolean",
@@ -194,18 +194,53 @@
             "material": {
               "description": "The window background material drawn under the page: glass (liquid glass; role regular or clear), blur (background blur with a tint, no lens or highlight) or none. Names are open ([a-z0-9._-], at most 64 bytes) for effects added later; an unknown name draws as none with one warning. The page background must be transparent for it to show. Same as acde:window setMaterial at start",
               "anyOf": [
-                { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$" },
+                {
+                  "type": "string",
+                  "pattern": "^[a-z0-9._-]{1,64}$"
+                },
                 {
                   "type": "object",
-                  "required": ["name"],
+                  "required": [
+                    "name"
+                  ],
                   "additionalProperties": false,
                   "properties": {
-                    "name": { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$" },
-                    "role": { "enum": ["regular", "clear"], "description": "glass only" },
-                    "group": { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$", "description": "glass only: a session-wide group name; windows (of any app) with the same group merge their window glass; page elements never merge across windows" },
-                    "spacing": { "type": "number", "minimum": 0, "maximum": 256, "description": "merge distance in logical pixels, default 10" },
-                    "overrides": { "type": "object", "additionalProperties": { "type": "string" }, "description": "parameter name (as --acde-glass-* without the prefix: blur, tint, outline, ...) to its CSS text" },
-                    "region": { "enum": ["window", "titlebar"], "description": "the whole window (default) or the title bar only" }
+                    "name": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9._-]{1,64}$"
+                    },
+                    "role": {
+                      "enum": [
+                        "regular",
+                        "clear"
+                      ],
+                      "description": "glass only"
+                    },
+                    "group": {
+                      "type": "string",
+                      "pattern": "^[a-z0-9._-]{1,64}$",
+                      "description": "glass only: a session-wide group name; windows (of any app) with the same group merge their window glass; page elements never merge across windows"
+                    },
+                    "spacing": {
+                      "type": "number",
+                      "minimum": 0,
+                      "maximum": 256,
+                      "description": "merge distance in logical pixels, default 10"
+                    },
+                    "overrides": {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      },
+                      "description": "parameter name (as --acde-glass-* without the prefix: blur, tint, outline, ...) to its CSS text"
+                    },
+                    "region": {
+                      "enum": [
+                        "window",
+                        "titlebar"
+                      ],
+                      "description": "the whole window (default) or the title bar only"
+                    }
                   }
                 }
               ]
@@ -264,6 +299,13 @@
                     "type": "string"
                   },
                   "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
+                },
+                "lifetime": {
+                  "enum": [
+                    "window",
+                    "app",
+                    "self"
+                  ]
                 }
               },
               "additionalProperties": false
@@ -360,7 +402,7 @@
               }
             ]
           },
-          "description": "Service name → module file, or {module, modules} (also listing the shell modules it may use)"
+          "description": "Service name \u2192 module file, or {module, modules} (also listing the shell modules it may use)"
         },
         "apps": {
           "type": "array",
@@ -435,7 +477,7 @@
                   },
                   "session": {
                     "type": "boolean",
-                    "description": "acde:session (sign out, language …; a shell module, for system apps only)"
+                    "description": "acde:session (sign out, language \u2026; a shell module, for system apps only)"
                   },
                   "desktops": {
                     "type": "boolean",
@@ -514,18 +556,53 @@
                   "material": {
                     "description": "The window background material drawn under the page: glass (liquid glass; role regular or clear), blur (background blur with a tint, no lens or highlight) or none. Names are open ([a-z0-9._-], at most 64 bytes) for effects added later; an unknown name draws as none with one warning. The page background must be transparent for it to show. Same as acde:window setMaterial at start",
                     "anyOf": [
-                      { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$" },
+                      {
+                        "type": "string",
+                        "pattern": "^[a-z0-9._-]{1,64}$"
+                      },
                       {
                         "type": "object",
-                        "required": ["name"],
+                        "required": [
+                          "name"
+                        ],
                         "additionalProperties": false,
                         "properties": {
-                          "name": { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$" },
-                          "role": { "enum": ["regular", "clear"], "description": "glass only" },
-                          "group": { "type": "string", "pattern": "^[a-z0-9._-]{1,64}$", "description": "glass only: a session-wide group name; windows (of any app) with the same group merge their window glass; page elements never merge across windows" },
-                          "spacing": { "type": "number", "minimum": 0, "maximum": 256, "description": "merge distance in logical pixels, default 10" },
-                          "overrides": { "type": "object", "additionalProperties": { "type": "string" }, "description": "parameter name (as --acde-glass-* without the prefix: blur, tint, outline, ...) to its CSS text" },
-                          "region": { "enum": ["window", "titlebar"], "description": "the whole window (default) or the title bar only" }
+                          "name": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9._-]{1,64}$"
+                          },
+                          "role": {
+                            "enum": [
+                              "regular",
+                              "clear"
+                            ],
+                            "description": "glass only"
+                          },
+                          "group": {
+                            "type": "string",
+                            "pattern": "^[a-z0-9._-]{1,64}$",
+                            "description": "glass only: a session-wide group name; windows (of any app) with the same group merge their window glass; page elements never merge across windows"
+                          },
+                          "spacing": {
+                            "type": "number",
+                            "minimum": 0,
+                            "maximum": 256,
+                            "description": "merge distance in logical pixels, default 10"
+                          },
+                          "overrides": {
+                            "type": "object",
+                            "additionalProperties": {
+                              "type": "string"
+                            },
+                            "description": "parameter name (as --acde-glass-* without the prefix: blur, tint, outline, ...) to its CSS text"
+                          },
+                          "region": {
+                            "enum": [
+                              "window",
+                              "titlebar"
+                            ],
+                            "description": "the whole window (default) or the title bar only"
+                          }
                         }
                       }
                     ]
@@ -584,6 +661,13 @@
                           "type": "string"
                         },
                         "description": "files and directories, relative to the project, that acdev build copies into the backend at the same relative paths"
+                      },
+                      "lifetime": {
+                        "enum": [
+                          "window",
+                          "app",
+                          "self"
+                        ]
                       }
                     },
                     "additionalProperties": false

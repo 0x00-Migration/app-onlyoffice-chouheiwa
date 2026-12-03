@@ -3,7 +3,7 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "bun run build && acdev runtime app .acde",
+    "dev": "bun run build && node scripts/run.mjs app .acde",
     "build": "node scripts/build.mjs",
     "check": "acdev check && node --test tests/*.test.cjs"
   },

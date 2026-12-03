@@ -76,7 +76,11 @@ function serveEditor(req, res, id, q) {
   // and user in the query; the original-path handler injects top-shell + globals.
   const params = new URLSearchParams({ id, userId: q.get('userId') || '', userName: q.get('userName') || '', mode: q.get('mode') || 'edit' });
   const loc = '/web-apps/apps/' + editor + '/main/index.html?' + params.toString();
-  res.writeHead(302, { location: loc }); res.end();
+  // 1.2.3 follows HTTP redirects for the response body but keeps the old page
+  // URL, breaking the official editor's relative scripts. Navigate explicitly
+  // before installing the editor shell/close guard.
+  const html = '<!doctype html><meta charset="utf-8"><title>Opening ONLYOFFICE</title><script>location.replace(' + JSON.stringify(loc) + ')</script>';
+  sendBuf(res, 200, Buffer.from(html), 'text/html; charset=utf-8');
 }
 
 function serveEditorHtml(req, res, editor, q) {
@@ -150,6 +154,17 @@ async function handle(req, res) {
   const p = u.pathname;
   const q = u.searchParams;
   try {
+    // 1.2.3's backend-rendered entry routes navigations (including redirects) to
+    // DocService. Serve our small library shell from the same packaged backend.
+    const library = {
+      '/': ['index.html', 'text/html; charset=utf-8'],
+      '/src/shell/library.js': ['src/shell/library.js', 'application/javascript; charset=utf-8'],
+      '/src/ui/library.css': ['src/ui/library.css', 'text/css; charset=utf-8'],
+    }[p];
+    if (library && req.method === 'GET') {
+      sendBuf(res, 200, fs.readFileSync(path.join(P.REPO, library[0])), library[1]);
+      return true;
+    }
     if (p === '/top-shell.js') { serveTopShell(req, res); return true; }
     const edHtml = p.match(/^\/web-apps\/apps\/(documenteditor|spreadsheeteditor|presentationeditor)\/main\/index\.html$/);
     if (edHtml && req.method === 'GET') { if (serveEditorHtml(req, res, edHtml[1], q)) return true; }
