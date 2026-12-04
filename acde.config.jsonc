@@ -4,6 +4,7 @@
   "id": "onlyoffice",
   "label": "ONLYOFFICE",
   "multiple": true,
+  "heapMb": 1024,
   "icon": "application-x-executable",
   "entry": "/",
   "capabilities": {

@@ -80,24 +80,61 @@ Close requests during an export wait for the operation and durable save acknowle
 The internal Gateway protocol is pinned to the official release and needs
 regression testing on upgrades. IME, native desktop behavior and guest runtime
 behavior must be assessed using real OS input, not synthetic composition events.
+
+## Application memory budget
+
+`acde.config.jsonc` sets the application-level `heapMb` number to `1024`.
+The official acdev 1.2.3 schema accepts numbers of at least 32; the build must
+retain this value in `package.json` at `acde.apps[0].heapMb`. It is not a backend
+field or a system-wide setting. Official evaluation guidance describes an app
+scope ceiling of four times this value, capped at 4 GiB, so this configuration
+targets a 4 GiB app budget for the editor and heavy conversion work.
+
+The manifest alone does not prove that a guest applied that budget. For each
+evaluation image, inspect the actual ONLYOFFICE scope's `memory.max`,
+`memory.high`, `memory.current`, `memory.events` and `memory.pressure`, and record
+converter start/exit times and per-process RSS. Do not change system cgroup
+limits to make the test pass, or infer a fixed conversion time from the budget.
+
+On the published `dopameos-20261203T130147Z-x86_64.qcow2` image, actual testing
+with this `heapMb: 1024` package still found `memory.max=1073741824` (1 GiB)
+and `memory.high=966365184` (approximately 0.9 GiB). That image contains
+`acdes 0.1.0.r461.gb423b43-1` and lacks `acdes-app-memory-4g`; the 4 GiB target
+is **not effective on that image**. The newer `20261204T080951Z` ISO failed the
+required 1.2.3 installer because `acinstall` was missing. A compatible official
+evaluation image is still required. Canvas rendering, cross-window backend
+sharing and app-data persistence remain separate guest acceptance blockers;
+this configuration and documentation change does not establish Q20 or full VM
+acceptance.
+
 # 总管 actions
 
 使用官方 acdev 1.2.3。可信库页和编辑器迁移层通过 `acde:actions` 登记以下操作，均复用同源文档 API：
 
-- `create_document {title,fileType}`：创建 DOCX、XLSX 或 PPTX，返回文档 ID、标题和格式。
-- `save_document {id}`：需要活动编辑器；请求 forcesave 后等待持久化状态。只有存在 `lastSave` 基线才允许返回 `unchanged`，保存确认超时返回错误。
-- `export_document_pdf {id}`：转换当前已持久化版本，返回下载 URL 和字节数。未保存的编辑请先调用保存操作。支持进度和调用取消。
+官方评测口径中，第三方应用的 `look` 空树是平台能力边界，三项 actions 作为总管 Tools 接口验收；空树不能算语义操作通过。官方 input 可以单独验证界面功能，但不能把坐标输入记成语义操作，也不能把直接 HTTP 调用记成总管调用。
+
+| Action / 核心任务 | 参数及测试数据 | 预期输出与实际校验 | 风险声明 |
+| --- | --- | --- | --- |
+| `create_document`：三格式新建 | `title` 为非空字符串、最长 180 字符；`fileType` 只能是 `docx`、`xlsx`、`pptx`。分别使用 `评测 DOCX 67` / `docx`、`评测 XLSX 67` / `xlsx`、`评测 PPTX 67` / `pptx` | 返回 `{id,title,fileType}`，ID 可供后续操作。下载或重开真实文件，检查 ZIP CRC、`[Content_Types].xml` 和对应 `word/document.xml`、`xl/workbook.xml`、`ppt/presentation.xml`；仅返回 ID 不算 OOXML 通过 | `readOnly:false`、`destructive:false`、`toolRisk:risky`；会新建本机文件 |
+| `save_document`：保存并重开 | `id` 为新建或导入返回的 UUID，文档必须在活动编辑器中。先测已有非空 `lastSave` 的无修改基线，再通过真实编辑器输入 `保存标记 67 中文 123`；多窗口场景需覆盖全部活动编辑器 | 返回 `{id,unchanged,lastSave}`。无修改时可为 `unchanged:true`，但必须有有效落盘基线且所有目标编辑器已 ACK；有修改时检查 `lastSave.at` 推进、`bytes>0`、所有目标 ACK，以及重开/下载文件含该标记。任一编辑器报错或未 ACK 不应返回成功 | `readOnly:false`、`destructive:true`、`toolRisk:destructive`；会覆盖已持久化版本，失败保留窗口，不以超时丢弃修改 |
+| `export_document_pdf`：PDF 导出 | `id` 为真实文档 UUID。先保存含 `中文导出 67`、数字 `12345` 和标记 `OO-EVAL-67` 的 DOCX/XLSX/PPTX；XLSX 使用有结果的公式单元格，PPTX 使用可见幻灯片文本 | 返回 `{url,bytes}`，URL 为本机 `/api/exports/*.pdf` 且 `bytes>0`。等待文件实际写入完成，检查 PDF 格式、页数与提取文本包含各自测试内容；不能用空文件或只收到 URL 判成功 | `readOnly:false`、`destructive:false`、`toolRisk:risky`；在本机产生转换文件，导出的是已持久化版本，不包含尚未保存的客户端修改 |
+
+调用只接受表中参数，不接受额外字段。负向用例包括空标题、未知格式、非法 UUID、未知文档、没有活动编辑器时保存，以及活动编辑器忙碌/保存失败/缺少 ACK；预期结构化错误，不能伪造 `lastSave` 或把旧基线算成新修改已保存。导出支持进度与取消；取消后已开始的后端转换仍可能完成。
+
+审批由平台处理，应用的风险注解不能代替系统批准。出现系统确认页时，应分别真实选择允许和拒绝，并核对新建列表、保存版本或导出文件的副作用；拒绝不应执行被拒绝的操作。记录实际工具名、参数、结果、审批决定及产物校验，不能用直接 API 调用绕过确认页。自然语言验收需由总管实际选择并调用这三项 Tools，例如“新建名为评测 DOCX 67 的 Word 文档”“保存当前文档”“将刚保存的文档导出为 PDF”；人工或脚本直接执行 action 只能计入 action 接口测试。
 
 本地复现：
 
 ```sh
-acdev check
-acdev build
+bun run check
+bun run build
 acdev dev
 acdev action onlyoffice create_document '{"title":"Example","fileType":"docx"}'
 # 在编辑器打开返回的 ID，编辑后执行：
 acdev action onlyoffice save_document '{"id":"<returned-id>"}'
 acdev action onlyoffice export_document_pdf '{"id":"<returned-id>"}'
+# 已安装并打开应用的隔离 guest 使用同样参数，另加 --session vm：
+acdev action onlyoffice create_document '{"title":"评测 XLSX 67","fileType":"xlsx"}' --session vm
 ```
 
 本地调用返回的 `approved: false` 表示没有系统代理审批，不代表系统审批通过。取消 PDF 调用会停止客户端等待，已开始的后端转换可能仍会完成。
