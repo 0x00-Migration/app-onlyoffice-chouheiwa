@@ -26,6 +26,9 @@
   let config, appReady = false, initialized = false, ready = false;
   let dirty = false, busy = false, leaving = false, entered = false;
   let lastChangeAt = 0;
+  let closeRequested = false, nativeWindow, recoveryNode, recoveryError, editorFailure;
+  let recoveryFocus, swallowRecoveryKey = false;
+  let documentFailure;
   let statusNode, errorNode, participantsNode, titleInput;
   const trace = [];
   // Event names/state only: do not retain document text, URLs, or tokens.
@@ -57,6 +60,7 @@
   }
   function status(text) { if (statusNode) statusNode.textContent = text; }
   function fail(error) {
+    status('操作失败，窗口和未确认的修改已保留。');
     if (errorNode) { errorNode.textContent = error.message || String(error); errorNode.hidden = false; }
     record('error', {message:String(error.message || error).slice(0,180)});
   }
@@ -80,8 +84,87 @@
     busy = true;
     errorNode.hidden = true;
     updateButtons();
-    try { await work(); } catch (error) { if (error.name === 'AbortError') status('操作已取消或请求超时，请重试。'); else fail(error); }
-    finally { busy = false; updateButtons(); }
+    let succeeded = false;
+    try { await work(); succeeded = true; } catch (error) { fail(error); showRecovery(error); }
+    finally {
+      busy = false; updateButtons();
+      if (succeeded && closeRequested && !leaving) requestClose();
+    }
+  }
+  function dismissRecovery() {
+    recoveryNode?.remove(); recoveryNode = null; recoveryFocus = null;
+  }
+  // The canvas editor can reclaim focus through its hidden textarea. Handle modal
+  // navigation before its document handlers so Enter never edits the document.
+  for (const type of ['keydown', 'keypress', 'keyup']) window.addEventListener(type, event => {
+    if (!recoveryNode && !swallowRecoveryKey) return;
+    event.stopImmediatePropagation();
+    event.preventDefault();
+    if (type === 'keyup') { swallowRecoveryKey = false; return; }
+    if (type !== 'keydown' || !recoveryNode) return;
+    swallowRecoveryKey = true;
+    const buttons = Array.from(recoveryNode.querySelectorAll('button')).filter(button => !button.disabled);
+    if (event.key === 'Escape') { closeRequested = false; dismissRecovery(); }
+    else if (event.key === 'Tab') {
+      const current = buttons.indexOf(recoveryFocus);
+      recoveryFocus = buttons[(current + (event.shiftKey ? buttons.length - 1 : 1)) % buttons.length];
+      recoveryFocus?.focus();
+    } else if ((event.key === 'Enter' || event.key === ' ') && !event.repeat) recoveryFocus?.click();
+  }, true);
+  function showRecovery(error, confirmDiscard = false) {
+    recoveryError = error;
+    dismissRecovery();
+    const panel = document.createElement('dialog');
+    recoveryNode = panel;
+    panel.id = 'shell-recovery';
+    panel.setAttribute('role', 'dialog');
+    panel.setAttribute('aria-modal', 'true');
+    panel.setAttribute('aria-label', confirmDiscard ? '确认放弃未保存修改' : '文档保存未完成');
+    const title = document.createElement('h2');
+    title.textContent = confirmDiscard ? '确认放弃未保存修改' : '文档保存未完成';
+    const explanation = document.createElement('p');
+    explanation.textContent = confirmDiscard
+      ? '关闭后，尚未同步到服务的修改可能永久丢失。备份仅包含已落盘版本，不保证完整恢复。确定放弃并关闭？'
+      : String(error.message || error) + ' 窗口保持打开。下载备份仅包含最近已落盘版本；尚未同步的文字、格式和其他客户端修改可能不在其中。请同时尝试编辑器的 Download as 保存当前内容。';
+    panel.append(title, explanation);
+    const add = (name, action) => {
+      const button = document.createElement('button'); button.type = 'button'; button.textContent = name;
+      button.addEventListener('focus', () => { recoveryFocus = button; });
+      button.addEventListener('click', action); panel.append(button); return button;
+    };
+    const back = add(confirmDiscard ? '取消，保留窗口' : '返回编辑', () => { closeRequested = false; dismissRecovery(); });
+    if (confirmDiscard) {
+      add('确认放弃并关闭', () => {
+        if (busy) return;
+        // Explicit second confirmation only. Keep backend files/openKey for recovery.
+        run(async () => {
+          leaving = true;
+          try { if (nativeWindow) await nativeWindow.close(); else location.assign('/'); }
+          catch (e) { leaving = false; throw e; }
+        });
+      });
+    } else {
+      add('重试保存', () => { if (!busy) { dismissRecovery(); run(save); } });
+      add('下载已落盘备份', () => {
+        if (busy) return;
+        run(async () => {
+          const target = await chooseDownload(config.document.fileType);
+          if (!target.handle) throw new Error('当前环境无法确认备份写入，请使用编辑器的 Download as 并检查下载文件。');
+          await download(base + '/download', target);
+        });
+      });
+      add('放弃修改并关闭…', () => { if (!busy) showRecovery(error, true); });
+    }
+    panel.addEventListener('cancel', event => { event.preventDefault(); closeRequested = false; dismissRecovery(); });
+    document.body.append(panel);
+    if (typeof panel.showModal === 'function') panel.showModal(); else panel.setAttribute('open', '');
+    recoveryFocus = back; back.focus();
+  }
+  function requestClose() {
+    closeRequested = true;
+    if (recoveryNode) { showRecovery(recoveryError); return; }
+    if (busy) { status('当前操作结束后将等待保存确认再关闭。'); return; }
+    run(async () => { await leave(false); await nativeWindow.close(); });
   }
   function updateButtons() {
     document.querySelectorAll('#local-shell button[data-ready]').forEach(button => button.disabled = busy || !ready);
@@ -94,12 +177,15 @@
     return window.Asc?.editor || window.editor;
   }
   async function save() {
+    if (documentFailure) throw documentFailure;
     status('正在同步并保存…');
     const api = editorAPI();
     if (!api || typeof api.asc_Save !== 'function') throw new Error('编辑器保存接口尚未就绪，请使用官方保存按钮后重试。');
+    editorFailure = null;
     api.asc_Save();
     const deadline = Date.now() + 120000;
     while (dirty) {
+      if (editorFailure) throw editorFailure;
       if (Date.now() > deadline) throw new Error('编辑器仍有未同步内容，文件尚未确认保存。');
       await sleep(200);
     }
@@ -110,7 +196,9 @@
       // The backend and page run on this machine; an older persisted timestamp
       // cannot acknowledge edits observed after it, even when pending is false.
       while (Date.now() < deadline) {
+        if (editorFailure) throw editorFailure;
         const current = await request(base + '/save-status');
+        if (editorFailure) throw editorFailure;
         if (current.pending === false && result.lastSave?.at && result.lastSave.bytes > 0 &&
             current.lastSave?.bytes > 0 && Date.parse(current.lastSave.at) >= lastChangeAt && !dirty) {
           record('save-unchanged-ack', {bytes:current.lastSave.bytes, status:current.lastSave.status});
@@ -124,7 +212,9 @@
     if (result.requested !== true) throw new Error('服务未接受保存请求，请保留窗口并重试。');
     record('forcesave-requested');
     while (Date.now() < deadline) {
+      if (editorFailure) throw editorFailure;
       const current = await request(base + '/save-status');
+      if (editorFailure) throw editorFailure;
       participantsNode.textContent = '在线编辑者：' + current.editors;
       if (!current.pending && current.lastSave?.at && current.lastSave.at !== before.lastSave?.at &&
           Date.parse(current.lastSave.at) >= lastChangeAt && !dirty) {
@@ -170,6 +260,7 @@
       const response = await fetch(parsed.href);
       if (!response.ok) throw new Error('下载失败 (' + response.status + ')');
       const bytes = await response.arrayBuffer();
+      if (!bytes.byteLength) throw new Error('备份为空，未写入文件。请保留窗口并重试。');
       const writable = await target.handle.createWritable();
       try { await writable.write(bytes); await writable.close(); }
       catch (error) { await writable.abort().catch(() => {}); throw error; }
@@ -195,12 +286,24 @@
     record(message.event);
     switch (message.event) {
       case 'onAppReady': appReady = true; initialize(); break;
-      case 'onDocumentReady': ready = true; status('已打开 · 可编辑'); updateButtons(); break;
+      case 'onDocumentReady': ready = true; documentFailure = null; status('已打开 · 可编辑'); updateButtons(); break;
       case 'onDocumentStateChange': dirty = !!message.data; if (dirty) lastChangeAt = Date.now(); if (!busy) status(dirty ? '有未同步的修改' : '内容已同步，等待保存落盘'); break;
       case 'onRequestClose': run(leave); break;
       case 'onRequestRename': run(() => rename(message.data)); break;
-      case 'onError': fail(new Error('编辑器错误：' + (message.data?.errorDescription || message.data?.errorCode || '未知错误'))); break;
-      case 'onWarning': status('编辑器提示：' + (message.data?.warningDescription || message.data?.warningCode || '请查看编辑器')); break;
+      case 'onError':
+        documentFailure = editorFailure = new Error('编辑器错误：' + (message.data?.errorDescription || message.data?.errorCode || '未知错误'));
+        fail(editorFailure);
+        break;
+      case 'onWarning':
+        // ONLYOFFICE 10.0.0-169 EditingError is reported as a warning (-25).
+        // An old unchanged server version cannot prove that this broken client
+        // model has been saved. Never convert that response into permission to close.
+        if (message.data?.warningCode === -25) {
+          documentFailure = new Error('文档编辑状态发生错误，无法确认当前客户端修改已保存。请先下载备份并保留窗口。');
+          editorFailure = documentFailure;
+          fail(documentFailure);
+        } else status('编辑器提示：' + (message.data?.warningDescription || message.data?.warningCode || '请查看编辑器'));
+        break;
     }
   });
   // Observe real IME lifecycle without rewriting composition/input or clipboard events.
@@ -218,6 +321,7 @@
     // Keep the structural surface transparent to pointers; real controls remain interactive.
     style.textContent += '#viewport .box-controls{pointer-events:none!important}#viewport .box-controls button,#viewport .box-controls input,#viewport .box-controls .btn,#viewport .box-controls [role=combobox],#viewport .box-controls .dropdown-menu,#viewport .box-controls .dropdown-menu *{pointer-events:auto!important}';
     document.head.append(style);
+    style.textContent += '#shell-recovery{position:fixed;inset:15% auto auto 50%;transform:translateX(-50%);width:min(620px,85vw);box-sizing:border-box;padding:24px;background:white;color:#25354a;border:2px solid #aabbd1;z-index:2147483647;font:16px system-ui}#shell-recovery::backdrop{background:rgba(0,0,0,.35)}#shell-recovery button{margin:8px;padding:10px;font:inherit}';
     const nav = document.createElement('nav'); nav.id = 'local-shell'; nav.setAttribute('aria-label','本机文档操作');
     const label = document.createElement('label'); label.textContent = '文件名 ';
     titleInput = document.createElement('input'); titleInput.setAttribute('aria-label','文件名称'); titleInput.maxLength = 180; label.append(titleInput); nav.append(label);
@@ -243,12 +347,13 @@
     if (/acde\//i.test(navigator.userAgent)) {
       try {
         const {window:appWindow} = await import('acde:window');
+        nativeWindow = appWindow;
         appWindow.on('beforeclose', () => {
           if (leaving || !entered) return true;
           record('native-close-request');
           // Return false synchronously: the host's three-second guard must never
           // become a save timeout. Close explicitly only after durable ACK.
-          if (!busy) run(async () => { await leave(false); await appWindow.close(); });
+          requestClose();
           return false;
         });
       } catch (error) { fail(error); }
@@ -276,6 +381,9 @@
             } catch (e) { error = e.message; }
             finally { if (acquired) { busy = false; updateButtons(); } }
             await request(base + '/action-save/ack', {token:job.token, windowId, error});
+            if (closeRequested && !busy && !leaving) {
+              if (error) showRecovery(new Error(error)); else requestClose();
+            }
           }
         } catch (e) { console.warn('Save coordination failed', e.message); }
         if (!leaving) setTimeout(actionSave, 500);

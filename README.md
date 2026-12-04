@@ -70,6 +70,13 @@ Explicit Save and Save and Return wait for durable save acknowledgement. Native
 window close uses a beforeclose veto, waits for save/leave acknowledgement, then
 closes. A forced process/window kill is not equivalent to this path.
 
+If saving fails, the editor stays open with a recovery dialog offering retry and
+a backup of the last persisted version. That backup may omit unsynchronized client
+changes; use the editor's Download as option as well when available. A critical
+document error (including ONLYOFFICE's EditingError warning) cannot be cleared by
+an unchanged server response. Discarding changes requires a separate confirmation.
+Close requests during an export wait for the operation and durable save acknowledgement.
+
 The internal Gateway protocol is pinned to the official release and needs
 regression testing on upgrades. IME, native desktop behavior and guest runtime
 behavior must be assessed using real OS input, not synthetic composition events.
