@@ -71,8 +71,8 @@ function generate() {
     '--selection=' + path.join(P.config, 'font_selection.bin'),
     '--use-system=false', '--use-system-user-fonts=false',
   ], { env: { ...process.env, LD_LIBRARY_PATH: P.converterBin } });
-  fc.x2tPath = process.execPath;
-  fc.args = 'fonts-convert.js';
+  fc.x2tPath = path.join(P.REPO, 'backend/bin/fonts-convert');
+  fc.args = '';
   fc.docbuilderPath = path.join(P.converterBin, 'docbuilder');
   fc.fontDir = P.config;
   fc.presentationThemesDir = path.join(P.VENDOR, 'sdkjs', 'slide', 'themes');

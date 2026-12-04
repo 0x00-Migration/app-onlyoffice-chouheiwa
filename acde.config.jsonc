@@ -25,6 +25,7 @@
     "files": [
       "backend/main.js",
       "backend/lib",
+      "backend/bin",
       "backend/package.json",
       "backend/acde-listen.js",
       "backend/top-shell.js",

@@ -29,7 +29,7 @@ jobs:
       - name: Install native build dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libgstreamer-plugins-base1.0-0 libpipewire-0.3-0 libfontconfig1 rsync zstd
+          sudo apt-get install -y --no-install-recommends build-essential libgstreamer-plugins-base1.0-0 libpipewire-0.3-0 libfontconfig1 rsync zstd
       - name: Install acdev
         run: |
           bash scripts/install-acdev.sh
