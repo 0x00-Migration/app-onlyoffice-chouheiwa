@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "bun run build && node scripts/run.mjs app .acde",
     "build": "node scripts/build.mjs",
-    "check": "acdev check && node --test tests/*.test.cjs"
+    "check": "node scripts/build-converter.mjs && acdev check && node --test tests/*.test.cjs"
   },
   "packageManager": "bun@1.4.5"
 }
