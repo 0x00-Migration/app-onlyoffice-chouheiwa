@@ -48,7 +48,7 @@ for (const name of ['create_document', 'save_document', 'export_document_pdf']) 
       call.progress(1, 'PDF ready');
       return {ok:true, output};
     } catch (error) {
-      return {error:{code:error.code || (signal.aborted ? 'cancelled' : 'operation_failed'), message:error.message}};
+      return {error:{code:signal.aborted ? 'cancelled' : (typeof error.code === 'string' ? error.code : 'operation_failed'), message:error.message}};
     }
   });
 }

@@ -13,7 +13,10 @@ async function fixture(state, job) {
   vm.runInNewContext(source, {
     actions:{handle:(name, handler) => { handlers[name] = handler; }},
     AbortSignal, console, setTimeout, Date:{now:() => (clock += 200000)},
-    fetch:async url => ({ok:true, json:async () => url.endsWith('/save-status') ? state : job}),
+    fetch:async url => {
+      if (state instanceof Error) throw state;
+      return {ok:true, json:async () => url.endsWith('/save-status') ? state : job};
+    },
   });
   await Promise.resolve();
   return args => handlers.save_document(args, {signal:new AbortController().signal, progress(){}});
@@ -39,4 +42,9 @@ test('save action requires an active editor and validates document ID', async ()
   const call = await fixture({editors:0}, null);
   assert.equal((await call({id})).error.code, 'no_active_editor');
   assert.equal((await call({id:'../private'})).error.code, 'invalid_input');
+});
+
+test('DOM errors keep the official action error code a string', async () => {
+  const call = await fixture(new DOMException('Aborted', 'AbortError'), null);
+  assert.equal((await call({id})).error.code, 'operation_failed');
 });
