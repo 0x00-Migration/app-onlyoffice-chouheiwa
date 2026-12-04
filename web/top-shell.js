@@ -260,6 +260,27 @@
       titleInput.value = config.document.title; document.title = config.document.title + ' · ONLYOFFICE';
       status('正在加载官方编辑器…');
       initialize();
+      let actionToken;
+      const actionSave = async () => {
+        if (leaving) return;
+        try {
+          const job = await request(base + '/action-save');
+          if (job && job.token !== actionToken && job.windows.includes(windowId)) {
+            actionToken = job.token;
+            let error;
+            let acquired = false;
+            try {
+              if (!ready || busy || leaving) throw new Error('Editor is not ready or is busy');
+              busy = true; acquired = true; updateButtons();
+              await save();
+            } catch (e) { error = e.message; }
+            finally { if (acquired) { busy = false; updateButtons(); } }
+            await request(base + '/action-save/ack', {token:job.token, windowId, error});
+          }
+        } catch (e) { console.warn('Save coordination failed', e.message); }
+        if (!leaving) setTimeout(actionSave, 500);
+      };
+      actionSave();
       const presence = async () => {
         if (leaving) return;
         try {

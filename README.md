@@ -62,3 +62,24 @@ closes. A forced process/window kill is not equivalent to this path.
 The internal Gateway protocol is pinned to the official release and needs
 regression testing on upgrades. IME, native desktop behavior and guest runtime
 behavior must be assessed using real OS input, not synthetic composition events.
+# 总管 actions
+
+使用官方 acdev 1.2.3。可信库页和编辑器迁移层通过 `acde:actions` 登记以下操作，均复用同源文档 API：
+
+- `create_document {title,fileType}`：创建 DOCX、XLSX 或 PPTX，返回文档 ID、标题和格式。
+- `save_document {id}`：需要活动编辑器；请求 forcesave 后等待持久化状态。只有存在 `lastSave` 基线才允许返回 `unchanged`，保存确认超时返回错误。
+- `export_document_pdf {id}`：转换当前已持久化版本，返回下载 URL 和字节数。未保存的编辑请先调用保存操作。支持进度和调用取消。
+
+本地复现：
+
+```sh
+acdev check
+acdev build
+acdev dev
+acdev action onlyoffice create_document '{"title":"Example","fileType":"docx"}'
+# 在编辑器打开返回的 ID，编辑后执行：
+acdev action onlyoffice save_document '{"id":"<returned-id>"}'
+acdev action onlyoffice export_document_pdf '{"id":"<returned-id>"}'
+```
+
+本地调用返回的 `approved: false` 表示没有系统代理审批，不代表系统审批通过。取消 PDF 调用会停止客户端等待，已开始的后端转换可能仍会完成。

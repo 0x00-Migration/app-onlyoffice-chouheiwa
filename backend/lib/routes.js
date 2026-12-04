@@ -8,6 +8,8 @@ const convert = require('./convert');
 const life = require('./lifecycle');
 const sharp = require('./sharp');
 const multipart = require('./multipart');
+// Coordination only: document persistence remains in the existing lifecycle API.
+const actionSaves = new Map();
 
 const MIME = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -100,7 +102,7 @@ function serveEditorHtml(req, res, editor, q) {
 function serveTopShell(req, res) {
   const file = process.env.OO_TOPSHELL || (fs.existsSync(P.webTopShell) ? P.webTopShell : P.backendTopShell);
   if (!fs.existsSync(file)) return sendJson(res, 404, { error: 'top-shell.js not found' });
-  const b = fs.readFileSync(file);
+  const b = Buffer.concat([fs.readFileSync(path.join(__dirname, "../../src/shell/actions.js")), Buffer.from(";\n"), fs.readFileSync(file)]);
   res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8', 'content-length': b.length });
   res.end(b);
 }
@@ -158,6 +160,7 @@ async function handle(req, res) {
     // DocService. Serve our small library shell from the same packaged backend.
     const library = {
       '/': ['index.html', 'text/html; charset=utf-8'],
+      '/src/shell/actions.js': ['src/shell/actions.js', 'application/javascript; charset=utf-8'],
       '/src/shell/library.js': ['src/shell/library.js', 'application/javascript; charset=utf-8'],
       '/src/ui/library.css': ['src/ui/library.css', 'text/css; charset=utf-8'],
     }[p];
@@ -202,6 +205,32 @@ async function handle(req, res) {
       const id = decodeURIComponent(m[1]); const sub = m[2] || '';
       const meta = store.get(id);
       if (!meta) { sendJson(res, 404, { error: 'unknown document' }); return true; }
+      if (sub === '/action-save' && req.method === 'POST') {
+        const previous = actionSaves.get(id);
+        if (previous && previous.expires > Date.now() && previous.windows.some(w => !previous.acks[w])) {
+          sendJson(res, 409, {error:'A save action is already running'}); return true;
+        }
+        const windows = life.editorWindows(id);
+        if (!windows.length) { sendJson(res, 409, {error:'No active editor'}); return true; }
+        const job = {token:crypto.randomUUID(), windows, acks:{}, expires:Date.now()+150000};
+        actionSaves.set(id, job);
+        const cleanup = setTimeout(() => { if (actionSaves.get(id) === job) actionSaves.delete(id); }, 150000);
+        cleanup.unref();
+        sendJson(res, 200, {token:job.token}); return true;
+      }
+      if (sub === '/action-save' && req.method === 'GET') {
+        const job = actionSaves.get(id);
+        sendJson(res, 200, job && job.expires > Date.now() ? job : null); return true;
+      }
+      if (sub === '/action-save/ack' && req.method === 'POST') {
+        const b = JSON.parse((await readBody(req)).toString('utf8'));
+        const job = actionSaves.get(id);
+        if (!job || job.token !== b.token || !job.windows.includes(b.windowId) || job.expires <= Date.now()) {
+          sendJson(res, 409, {error:'Expired or unknown save request'}); return true;
+        }
+        job.acks[b.windowId] = {error:typeof b.error === 'string' ? b.error.slice(0,300) : null};
+        sendJson(res, 200, {ok:true}); return true;
+      }
       if (sub === '/config' && req.method === 'GET') { sendJson(res, 200, editorConfig(meta, q)); return true; }
       if (sub === '/download' && req.method === 'GET') {
         const cur = store.readCurrent(id);

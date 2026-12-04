@@ -34,7 +34,142 @@
       "vendor/ONLYOFFICE-LICENSE.txt",
       "index.html",
       "src/shell/library.js",
-      "src/ui/library.css"
+      "src/ui/library.css",
+      "src/shell/actions.js"
     ]
-  }
+  },
+  "actions": [
+    {
+      "name": "create_document",
+      "description": "Create a persisted OOXML document",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "title": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 180
+          },
+          "fileType": {
+            "enum": [
+              "docx",
+              "xlsx",
+              "pptx"
+            ]
+          }
+        },
+        "required": [
+          "title",
+          "fileType"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "fileType": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "title",
+          "fileType"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      },
+      "longRunning": false
+    },
+    {
+      "name": "save_document",
+      "description": "Force save an active editor and wait for persisted acknowledgement",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "unchanged": {
+            "type": "boolean"
+          },
+          "lastSave": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "id",
+          "unchanged",
+          "lastSave"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": true,
+        "toolRisk": "destructive"
+      },
+      "longRunning": true
+    },
+    {
+      "name": "export_document_pdf",
+      "description": "Convert the persisted document to a downloadable PDF",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id"
+        ],
+        "additionalProperties": false
+      },
+      "outputSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          },
+          "bytes": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "url",
+          "bytes"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnly": false,
+        "destructive": false,
+        "toolRisk": "risky"
+      },
+      "longRunning": true
+    }
+  ]
 }

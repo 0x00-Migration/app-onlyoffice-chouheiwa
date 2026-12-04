@@ -140,6 +140,7 @@ function beginShutdown() { shuttingDown = true; cancelIdle(); }
 function isShuttingDown() { return shuttingDown; }
 
 module.exports = {
+  editorWindows: id => Array.from(sessions.get(id) || []),
   bus, enter, leave, editorCount, totalEditors, forcesave, forcesaveAsync, isPending, saved,
   flushAll, beginShutdown, isShuttingDown, setIdleHandler, armIdle,
   FORCE_SAVE_ACK_TIMEOUT, IDLE_GRACE,
