@@ -138,3 +138,18 @@ acdev action onlyoffice create_document '{"title":"评测 XLSX 67","fileType":"x
 ```
 
 本地调用返回的 `approved: false` 表示没有系统代理审批，不代表系统审批通过。取消 PDF 调用会停止客户端等待，已开始的后端转换可能仍会完成。
+
+保存 Action 的完整性检查使用 `${ACDE_APP_DATA}/onlyoffice/save-integrity` 中的诊断记录，
+核对当前 backend 身份、已登记窗口、任务 token、全部 ACK 和最终保存状态。其他 backend
+的会话、缺失/变更的任务、登记缺口或无法读取的记录返回 `save_coverage_incomplete`，并列出
+未确认会话；覆盖不全时 `/save-status` 的 `pending` 为 `null`，`localPending` 仅表示当前
+backend 的保存状态。部分 ACK 超时仍为失败，不接受旧落盘基线作为全体保存证明。
+
+两个 backend 同时登记同一文档会留下分叉记录。关闭其中一个窗口、重开文档或超时都不会
+自动清除该记录；异常退出遗留的会话也不会被当作已保存。需要先保全各分支并人工调查恢复，
+不能通过删除诊断记录来声称内容已合并。交互保存、关闭保护和备份保持原有本地语义。
+该记录既不传递保存指令，也不合并文档；仅覆盖使用此版本且共享应用数据目录的登记会话，
+无法发现旧版未登记的窗口或完全隔离的数据目录。升级时应先正常关闭所有旧版窗口。
+成功输出额外包含 `confirmation`，明确列出已 ACK 的 backend/window、登记范围以及
+`platformWide:false`，不能作为“平台全部窗口已保存”的证明。
+平台跨窗口 backend 复用与完整会话枚举仍须平台解决，本检查不构成双窗口协同验收通过。

@@ -199,7 +199,9 @@
         if (editorFailure) throw editorFailure;
         const current = await request(base + '/save-status');
         if (editorFailure) throw editorFailure;
-        if (current.pending === false && result.lastSave?.at && result.lastSave.bytes > 0 &&
+        // Interactive save/close retains its local-backend semantics. Only the
+        // Action claims coverage of every registered editor and enforces it.
+        if ((current.localPending ?? current.pending) === false && result.lastSave?.at && result.lastSave.bytes > 0 &&
             current.lastSave?.bytes > 0 && Date.parse(current.lastSave.at) >= lastChangeAt && !dirty) {
           record('save-unchanged-ack', {bytes:current.lastSave.bytes, status:current.lastSave.status});
           status('已保存到本机');
@@ -216,7 +218,7 @@
       const current = await request(base + '/save-status');
       if (editorFailure) throw editorFailure;
       participantsNode.textContent = '在线编辑者：' + current.editors;
-      if (!current.pending && current.lastSave?.at && current.lastSave.at !== before.lastSave?.at &&
+      if ((current.localPending ?? current.pending) === false && current.lastSave?.at && current.lastSave.at !== before.lastSave?.at &&
           Date.parse(current.lastSave.at) >= lastChangeAt && !dirty) {
         record('save-ack', {bytes:current.lastSave.bytes, status:current.lastSave.status});
         status('已保存到本机 · ' + new Date(current.lastSave.at).toLocaleTimeString());

@@ -95,7 +95,7 @@
     },
     {
       "name": "save_document",
-      "description": "Force save an active editor and wait for persisted acknowledgement",
+      "description": "Save registered editors in shared app data; reject unconfirmed sessions (not platform-wide enumeration)",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -119,12 +119,40 @@
           },
           "lastSave": {
             "type": "object"
+          },
+          "confirmation": {
+            "type": "object",
+            "properties": {
+              "scope": {
+                "type": "string"
+              },
+              "backendId": {
+                "type": "string"
+              },
+              "windows": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "platformWide": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "scope",
+              "backendId",
+              "windows",
+              "platformWide"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [
           "id",
           "unchanged",
-          "lastSave"
+          "lastSave",
+          "confirmation"
         ],
         "additionalProperties": false
       },

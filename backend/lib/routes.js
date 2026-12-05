@@ -10,6 +10,19 @@ const sharp = require('./sharp');
 const multipart = require('./multipart');
 // Coordination only: document persistence remains in the existing lifecycle API.
 const actionSaves = new Map();
+const integrity = require('./save-integrity').create(path.join(P.DATA, 'save-integrity'));
+function coverage(id) { return integrity.snapshot(id, life.editorWindows(id)); }
+function coverageError(res, state) {
+  sendJson(res, 409, {code:'save_coverage_incomplete', error:'Save coverage is unconfirmed; no claim that all editors were saved. Sessions: ' + JSON.stringify(state.unconfirmed), coverage:state});
+}
+function jobCoverage(id, job) {
+  const state = coverage(id);
+  if (job && (job.backendId !== state.backendId || JSON.stringify(job.windows.slice().sort()) !== JSON.stringify(state.windows.slice().sort()))) {
+    state.complete = false;
+    state.unconfirmed.push({backendId:state.backendId, reason:'Active editor set changed during save', expected:job.windows, actual:state.windows});
+  }
+  return state;
+}
 
 const MIME = {
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -187,11 +200,16 @@ async function handle(req, res) {
     if (p === '/api/docs/import' && req.method === 'POST') { await doImport(req, res); return true; }
     if (p === '/api/session/enter' && req.method === 'POST') {
       const b = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      sendJson(res, 200, life.enter(b.docId, b.windowId || crypto.randomUUID())); return true;
+      const windowId = b.windowId || crypto.randomUUID();
+      const result = life.enter(b.docId, windowId);
+      integrity.enter(b.docId, windowId);
+      sendJson(res, 200, result); return true;
     }
     if (p === '/api/session/leave' && req.method === 'POST') {
       const b = JSON.parse((await readBody(req)).toString('utf8') || '{}');
-      sendJson(res, 200, await life.leave(b.docId, b.windowId)); return true;
+      const result = await life.leave(b.docId, b.windowId);
+      if (!result.error) integrity.leave(b.docId, b.windowId);
+      sendJson(res, 200, result); return true;
     }
     const ex = p.match(/^\/api\/exports\/([^/]+)$/);
     if (ex && req.method === 'GET') {
@@ -206,25 +224,31 @@ async function handle(req, res) {
       const meta = store.get(id);
       if (!meta) { sendJson(res, 404, { error: 'unknown document' }); return true; }
       if (sub === '/action-save' && req.method === 'POST') {
+        const state = coverage(id);
+        if (!state.complete) { coverageError(res, state); return true; }
         const previous = actionSaves.get(id);
         if (previous && previous.expires > Date.now() && previous.windows.some(w => !previous.acks[w])) {
           sendJson(res, 409, {error:'A save action is already running'}); return true;
         }
         const windows = life.editorWindows(id);
         if (!windows.length) { sendJson(res, 409, {error:'No active editor'}); return true; }
-        const job = {token:crypto.randomUUID(), windows, acks:{}, expires:Date.now()+150000};
+        const job = {token:crypto.randomUUID(), backendId:state.backendId, windows, acks:{}, expires:Date.now()+150000};
         actionSaves.set(id, job);
         const cleanup = setTimeout(() => { if (actionSaves.get(id) === job) actionSaves.delete(id); }, 150000);
         cleanup.unref();
-        sendJson(res, 200, {token:job.token}); return true;
+        sendJson(res, 200, {token:job.token, backendId:job.backendId, windows:job.windows}); return true;
       }
       if (sub === '/action-save' && req.method === 'GET') {
         const job = actionSaves.get(id);
+        const state = jobCoverage(id, job);
+        if (!state.complete) { coverageError(res, state); return true; }
         sendJson(res, 200, job && job.expires > Date.now() ? job : null); return true;
       }
       if (sub === '/action-save/ack' && req.method === 'POST') {
         const b = JSON.parse((await readBody(req)).toString('utf8'));
         const job = actionSaves.get(id);
+        const state = jobCoverage(id, job);
+        if (!state.complete) { coverageError(res, state); return true; }
         if (!job || job.token !== b.token || !job.windows.includes(b.windowId) || job.expires <= Date.now()) {
           sendJson(res, 409, {error:'Expired or unknown save request'}); return true;
         }
@@ -237,7 +261,8 @@ async function handle(req, res) {
         sendBuf(res, 200, cur.buf, MIME[meta.fileType], meta.title); return true;
       }
       if (sub === '/save-status' && req.method === 'GET') {
-        sendJson(res, 200, { editors: life.editorCount(id), pending: life.isPending(id), lastSave: meta.lastSave }); return true;
+        const state = coverage(id);
+        sendJson(res, 200, { editors: life.editorCount(id), pending: state.complete ? life.isPending(id) : null, localPending:life.isPending(id), coverage:state, lastSave: meta.lastSave }); return true;
       }
       if (sub === '/forcesave' && req.method === 'POST') { sendJson(res, 200, await life.forcesaveAsync(id)); return true; }
       if (sub === '/rename' && req.method === 'POST') {
