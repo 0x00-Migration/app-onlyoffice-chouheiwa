@@ -42,6 +42,7 @@ function newMeta(id, title, fileType, buf) {
     id, title, fileType,
     createdAt: now, updatedAt: now,
     version: 1,
+    sha256: crypto.createHash("sha256").update(buf).digest("hex"),
     lastSave: { at: now, status: 'created', bytes: buf.length },
   };
 }
@@ -104,6 +105,7 @@ function readCurrent(id) {
 function persistSave(id, buf, status) {
   const m = get(id); if (!m) return null;
   writeFileSync(currentPath(m), buf);
+  m.sha256 = crypto.createHash("sha256").update(buf).digest("hex");
   m.version += 1;
   m.updatedAt = new Date().toISOString();
   m.lastSave = { at: m.updatedAt, status: status || 'saved', bytes: buf.length };

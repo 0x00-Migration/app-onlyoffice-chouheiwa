@@ -44,9 +44,13 @@ async function operation(work) {
 }
 async function refresh() {
   $('status').textContent = '正在读取文件…';
-  const {docs} = await api('/api/docs');
+  const {docs} = await api('/api/library/deadlines');
+  const today = new Date().toLocaleDateString('en-CA');
+  const filter = $('deadline-filter').value;
   $('documents').replaceChildren();
   for (const doc of docs) {
+    const d = doc.deadline;
+    if (filter === 'pending' && (!d.date || d.done) || filter === 'overdue' && (!d.date || d.done || d.date > today) || filter === 'done' && !d.done) continue;
     const row = document.createElement('li'); row.className = 'document-row';
     const type = document.createElement('span'); type.className = 'document-type'; type.textContent = doc.fileType.toUpperCase();
     const info = document.createElement('div'); info.className = 'document-info';
@@ -60,7 +64,17 @@ async function refresh() {
       event.preventDefault();
       operation(async () => { const {open} = await import('acde:open'); await open('onlyoffice', {kind:'edit-document', docId:doc.id, userId:crypto.randomUUID(), userName:'第二位编辑者', mode:'edit'}, {newWindow:true}); });
     });
-    row.append(type, info, open, second); $('documents').append(row);
+    const selected = document.createElement('input'); selected.type = 'checkbox'; selected.value = doc.id; selected.className = 'batch-selection'; selected.setAttribute('aria-label', `选择导出 ${doc.title}`);
+    const deadlineForm = document.createElement('form'); deadlineForm.className = 'deadline-form';
+    const date = document.createElement('input'); date.type = 'text'; date.placeholder = 'YYYY-MM-DD'; date.pattern = '[0-9]{4}-[0-9]{2}-[0-9]{2}'; date.value = d.date; date.setAttribute('aria-label', `到期日期 ${doc.title}`);
+    const note = document.createElement('input'); note.value = d.note; note.maxLength = 180; note.placeholder = '待办事项，例如提交合同'; note.setAttribute('aria-label', `待办事项 ${doc.title}`);
+    const doneLabel = document.createElement('label'); const done = document.createElement('input'); done.type = 'checkbox'; done.checked = d.done; done.setAttribute('aria-label', `事项已完成 ${doc.title}`); doneLabel.append(done, '已完成');
+    const save = document.createElement('button'); save.textContent = '保存事项'; save.setAttribute('aria-label', `保存事项 ${doc.title}`);
+    deadlineForm.append(date, note, doneLabel, save);
+    deadlineForm.addEventListener('submit', event => {event.preventDefault(); operation(async()=>{await post(`/api/docs/${doc.id}/deadline`, {date:date.value,note:note.value,done:done.checked}); await refresh(); $('report').textContent = `已保存事项：${doc.title}`;});});
+    if(d.date) meta.textContent += ` · 到期 ${d.date} · ${d.done ? '已完成' : d.date <= today ? '已到期' : '待办'}`;
+    info.append(deadlineForm);
+    row.append(selected, type, info, open, second); $('documents').append(row);
   }
   $('status').textContent = docs.length ? `共 ${docs.length} 个文件` : '还没有文件。新建一份文档，或从本机导入。';
 }
@@ -85,6 +99,35 @@ $('import-form').addEventListener('submit', event => {
   });
 });
 $('refresh').addEventListener('click', () => operation(refresh));
+const post = (path, body={}) => api(path,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+function reportLines(lines) {
+  $('report').replaceChildren();
+  for(const line of lines) { const p=document.createElement('p');p.textContent=line;$('report').append(p); }
+}
+$('deadline-filter').addEventListener('change',()=>operation(refresh));
+$('audit').addEventListener('click',()=>operation(async()=>{
+  $('status').textContent='正在核对已保存时记录的 SHA-256…';
+  const {results}=await post('/api/library/audit');
+  const names={verified:'一致',changed:'内容已变化，勿覆盖原件',invalid:'OOXML 结构损坏',unbaselined:'旧文件无可信基线，未判定通过',unreadable:'无法读取'};
+  reportLines([`完整性审计：${results.length} 个文件。检查摘要、ZIP CRC 与必需部件，不替代备份。`,...results.map(r=>`${r.title||r.id}：${names[r.status]}；${r.bytes??'?'} bytes；SHA-256 ${r.actual||r.error}${r.structureError?'；'+r.structureError:''}`)]);
+  $('status').textContent='完整性检查结束';
+}));
+$('duplicates').addEventListener('click',()=>operation(async()=>{
+  const r=await post('/api/library/duplicates');
+  reportLines([`已扫描 ${r.scanned} 个文件，找到 ${r.groups.length} 组相同字节内容（不会自动删除）。`,...r.groups.map((g,i)=>`第 ${i+1} 组：${g.map(d=>`${d.title} [${d.id}]`).join('；')} · ${g[0].bytes} bytes · SHA-256 ${g[0].sha256}`),...r.errors.map(e=>`${e.id}：读取失败 ${e.error}`)]);
+}));
+$('batch').addEventListener('click',()=>operation(async()=>{
+  const ids=[...document.querySelectorAll('.batch-selection:checked')].map(e=>e.value);
+  let job=await post('/api/library/batches',{ids});
+  while(job.state==='running') {
+    $('status').textContent=`批量导出 ${job.results.length}/${job.total}：${job.current}。请保持库页打开。`;
+    await new Promise(resolve=>setTimeout(resolve,1000));
+    job=await api('/api/library/batches/'+job.id);
+  }
+  reportLines([`批次结果：${job.state==='complete'?'全部成功':job.state==='partial'?'部分失败':'失败'}`, ...job.results.map(r=>`${r.title}：${r.status==='exported'?`${r.bytes} bytes PDF`:r.error}`), ...(job.error?[job.error]:[])]);
+  if(job.url) {const link=document.createElement('a');link.href=job.url;link.download='documents.zip';link.textContent='下载 PDF ZIP 与结果清单';$('report').append(link);}
+  $('status').textContent='批量任务结束';
+}));
 operation(async () => {
   const health = await api('/api/health');
   if (!health.ok) throw new Error('文档服务尚未就绪');

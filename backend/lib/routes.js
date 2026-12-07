@@ -8,6 +8,41 @@ const convert = require('./convert');
 const life = require('./lifecycle');
 const sharp = require('./sharp');
 const multipart = require('./multipart');
+const libraryTools = require('./library-tools');
+let batchRunning = false;
+const batchJobs = new Map();
+function requireClosed(id) {
+  const state = coverage(id);
+  if (!state.complete || life.editorCount(id) || life.isPending(id)) throw Object.assign(new Error('请先保存并关闭文档；存在活动或未确认的编辑会话。'), {status:409});
+}
+async function runBatch(job, snapshots) {
+  const entries=[];
+  try {
+    for (const item of snapshots) {
+      job.current = item.title;
+      const source=job.id+'-'+item.id+'.'+item.fileType;
+      try {
+        libraryTools.validateOOXML(item.buf,item.fileType);
+        fs.writeFileSync(path.join(P.tmp,source),item.buf,{flag:'wx',mode:0o600});
+        const result=await convert.convert({filetype:item.fileType,outputtype:'pdf',key:job.id+'.'+item.id,title:item.title,url:'http://localhost/api/tmp/'+source});
+        if(result.error || !result.fileUrl) throw new Error('Conversion failed: '+JSON.stringify(result).slice(0,200));
+        const pdf=await convert.fetchStorage(result.fileUrl);
+        if(pdf.subarray(0,5).toString() !== '%PDF-' || pdf.length > 100*1024*1024) throw new Error('Invalid or oversized PDF');
+        if(entries.reduce((sum,e)=>sum+e.data.length,0)+pdf.length>100*1024*1024) throw new Error('Batch PDF output exceeds 100 MiB');
+        const filename=String(job.results.length+1).padStart(2,'0')+'-'+item.title.replace(/[\\/:*?"<>|\x00-\x1f]/g,'_').slice(0,80)+'.pdf';
+        entries.push({name:filename,data:pdf});
+        job.results.push({id:item.id,title:item.title,sourceSha256:item.sha256,filename,bytes:pdf.length,sha256:libraryTools.hash(pdf),status:'exported'});
+      } catch(e) { job.results.push({id:item.id,title:item.title,status:'failed',error:e.message}); }
+      finally { fs.rmSync(path.join(P.tmp,source),{force:true}); item.buf=null; }
+    }
+    job.state=job.results.every(r=>r.status==='exported')?'complete':'partial';
+    entries.push({name:'manifest.json',data:Buffer.from(JSON.stringify({createdAt:job.createdAt,state:job.state,results:job.results},null,2))});
+    const name=job.id+'.zip', file=path.join(P.exports,name);
+    fs.writeFileSync(file,libraryTools.zip(entries),{flag:'wx',mode:0o600});
+    job.url='/api/exports/'+name;
+  } catch(e) { job.state='failed'; job.error=e.message; }
+  finally { job.current=''; batchRunning=false; }
+}
 // Coordination only: document persistence remains in the existing lifecycle API.
 const actionSaves = new Map();
 const integrity = require('./save-integrity').create(path.join(P.DATA, 'save-integrity'));
@@ -192,6 +227,33 @@ async function handle(req, res) {
     if (ed) { serveEditor(req, res, decodeURIComponent(ed[1]), q); return true; }
 
     if (p === '/api/docs' && req.method === 'GET') { sendJson(res, 200, { docs: store.list() }); return true; }
+    if (p === '/api/library/deadlines' && req.method === 'GET') {
+      sendJson(res,200,{docs:store.list().map(d=>({...d,deadline:libraryTools.deadline(d.id)}))}); return true;
+    }
+    if ((p === '/api/library/audit' || p === '/api/library/duplicates') && req.method === 'POST') {
+      const ids=store.list().map(d=>d.id);
+      if(ids.length>500) throw libraryTools.bad('最多扫描 500 个文档');
+      ids.forEach(requireClosed);
+      if(p.endsWith('/duplicates')) sendJson(res,200,libraryTools.duplicates(ids));
+      else sendJson(res,200,{results:ids.map(id=>{try{return libraryTools.audit(id);}catch(e){return {id,status:'unreadable',error:e.message};}})});
+      return true;
+    }
+    if (p === '/api/library/batches' && req.method === 'POST') {
+      if(batchRunning) throw Object.assign(new Error('已有批量导出正在运行'),{status:409});
+      const {ids}=JSON.parse((await readBody(req)).toString('utf8'));
+      if(!Array.isArray(ids) || !ids.length || ids.length>20 || new Set(ids).size!==ids.length || ids.some(id=>typeof id!=='string' || !store.get(id))) throw libraryTools.bad('请选择 1 到 20 个不同的现有文档');
+      ids.forEach(requireClosed);
+      let size=0;
+      const snapshots=ids.map(id=>{const {meta,buf}=libraryTools.read(id);size+=buf.length;if(size>100*1024*1024)throw libraryTools.bad('批次总大小不得超过 100 MiB');return {...meta,buf,sha256:libraryTools.hash(buf)};});
+      const job={id:crypto.randomUUID(),state:'running',createdAt:new Date().toISOString(),total:ids.length,results:[],current:''};
+      // Bound in-memory progress history; completed ZIPs remain downloadable.
+      if(batchJobs.size>=30) batchJobs.delete(batchJobs.keys().next().value);
+      batchJobs.set(job.id,job); batchRunning=true;
+      void runBatch(job,snapshots);
+      sendJson(res,202,job); return true;
+    }
+    const batch=p.match(/^\/api\/library\/batches\/([0-9a-f-]+)$/);
+    if(batch && req.method==='GET') {const job=batchJobs.get(batch[1]);sendJson(res,job?200:404,job||{error:'Unknown batch; progress is not retained across restart'});return true;}
     if (p === '/api/docs/create' && req.method === 'POST') {
       const b = JSON.parse((await readBody(req)).toString('utf8') || '{}');
       const meta = store.create(b.fileType, b.title);
@@ -215,7 +277,7 @@ async function handle(req, res) {
     if (ex && req.method === 'GET') {
       const f = path.join(P.exports, path.basename(ex[1]));
       if (!fs.existsSync(f)) { sendJson(res, 404, { error: 'not found' }); return true; }
-      sendBuf(res, 200, fs.readFileSync(f), MIME.pdf, path.basename(f)); return true;
+      sendBuf(res, 200, fs.readFileSync(f), f.endsWith('.zip')?'application/zip':MIME.pdf, path.basename(f)); return true;
     }
 
     const m = p.match(/^\/api\/docs\/([^/]+)(\/.*)?$/);
@@ -223,6 +285,9 @@ async function handle(req, res) {
       const id = decodeURIComponent(m[1]); const sub = m[2] || '';
       const meta = store.get(id);
       if (!meta) { sendJson(res, 404, { error: 'unknown document' }); return true; }
+      if(sub === '/deadline' && req.method==='POST') {
+        sendJson(res,200,libraryTools.deadline(id,JSON.parse((await readBody(req)).toString('utf8'))));return true;
+      }
       if (sub === '/action-save' && req.method === 'POST') {
         const state = coverage(id);
         if (!state.complete) { coverageError(res, state); return true; }
